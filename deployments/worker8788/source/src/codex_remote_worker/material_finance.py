@@ -31,6 +31,24 @@ POSITION = re.compile(
 )
 
 
+def open_position_amounts(text):
+    """A basis must actually qualify the amount; mentioning margin elsewhere does not define it."""
+    if not (re.search(r"\bleverage(?:d)?\b", text, re.IGNORECASE) and re.search(r"\bstop[ -]?loss\b", text, re.IGNORECASE)):
+        return []
+    amounts = []
+    for match in POSITION.finditer(text):
+        before = text[:match.start()]
+        after = text[match.end():]
+        if re.search(r"\b(?:notional|initial margin|posted margin|margin)\s+$", before, re.IGNORECASE):
+            continue
+        if re.match(r"\s*(?:\(\s*(?:initial margin|margin|notional(?: value)?)\s*\)|(?:of|in|as) (?:initial margin|margin|notional value)\b)", after, re.IGNORECASE):
+            continue
+        amount = match[1] or match[2]
+        if amount not in amounts:
+            amounts.append(amount)
+    return amounts
+
+
 def annotate_financial_rows(folder, reference, source_language):
     """Add verbatim value locators to the reading copy and return outstanding position questions."""
     path = folder / "xlsx-cells.jsonl"
@@ -65,12 +83,7 @@ def annotate_financial_rows(folder, reference, source_language):
             values = list(dict.fromkeys(match[0] for match in MEASURE.finditer(text)))
             if values:
                 index.append(f"- {cell_span(coordinate)}　" + "、".join(values))
-            if not (re.search(r"\bleverage\b", text, re.IGNORECASE) and re.search(r"\bstop[ -]?loss\b", text, re.IGNORECASE)):
-                continue
-            if re.search(r"\b(?:margin|notional)\b", text, re.IGNORECASE):
-                continue
-            for match in POSITION.finditer(text):
-                amount = match[1] or match[2]
+            for amount in open_position_amounts(text):
                 locations = groups.setdefault(amount, [])
                 if coordinate not in locations:
                     locations.append(coordinate)

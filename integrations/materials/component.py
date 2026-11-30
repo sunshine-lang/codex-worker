@@ -81,6 +81,11 @@ class MaterialsGateway(Component):
                 raise ValueError("请在 documents 或聊天附件中选择一处提交文件。")
             documents = [{"file_path": path} for path in attachments]
         payload = {key: obj[key] for key in fields}
+        if "output_mode" in obj:
+            if (obj.get("operation", "submit") != "submit" or obj["business_tag"].strip().casefold() not in ("金融", "finance")
+                    or obj["output_mode"] not in ("prompt_only", "documents")):
+                raise ValueError("金融 submit 的 output_mode 支持 prompt_only 或 documents。")
+            payload["output_mode"] = obj["output_mode"]
         payload.update(translation_requirements=obj.get("translation_requirements", ""), documents=[])
         size = 0
         for doc in documents:

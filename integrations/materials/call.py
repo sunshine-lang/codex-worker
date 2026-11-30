@@ -24,9 +24,12 @@ def main():
     submit = sub.add_parser("submit", aliases=["organize"])
     for field in ("project-name", "business-tag", "source-language", "target-language"):
         submit.add_argument("--" + field, required=True)
-    submit.add_argument("--requirements", default="")
+    text = submit.add_mutually_exclusive_group()
+    text.add_argument("--requirements", default="")
+    text.add_argument("--requirements-file", type=Path, help="从 UTF-8 文件读取完整文字要求")
     submit.add_argument("--document", type=Path, action="append", default=[])
     submit.add_argument("--submission-key", type=uuid.UUID)
+    submit.add_argument("--output-mode", choices=("prompt_only", "documents"))
     sub.add_parser("status").add_argument("task_id")
     result = sub.add_parser("result")
     result.add_argument("task_id")
@@ -42,9 +45,12 @@ def main():
         print("submission_key=" + submission, file=sys.stderr, flush=True)
         payload.update(project_name=args.project_name, business_tag=args.business_tag,
                        source_language=args.source_language, target_language=args.target_language,
-                       translation_requirements=args.requirements, submission_key=submission,
+                       translation_requirements=(args.requirements_file.read_text(encoding="utf-8-sig")
+                                                 if args.requirements_file else args.requirements), submission_key=submission,
                        documents=[{"source_filename": p.name, "content_base64": base64.b64encode(p.read_bytes()).decode("ascii")}
                                   for p in args.document])
+        if args.output_mode:
+            payload["output_mode"] = args.output_mode
     else:
         payload["task_id"] = args.task_id
     body = {"input_type": "chat", "output_type": "chat", "output_component": "ChatOutput-Materials",

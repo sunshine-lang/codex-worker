@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .common import JobError, canonical, digest, now, safe_name, write_json
 from .material_agent import MaterialSession, run_agent, run_material_io
+from .finance_source import FINANCE_TAGS, PIPELINE as FINANCE_PIPELINE
+from .material_prompt_only import run_finance_task
 from .material_patent_session import run_patent_task
 from .material_documents import DOCUMENT_TYPES, MAX_DELIVERY
 from .material_organize import organize_documents
@@ -50,6 +52,11 @@ def accept(store, root, obj, capacity, organize=False):
             raise JobError("INVALID_INPUT", f"{field} 需要非空文本。")
         request[field] = value.strip()
     request["translation_requirements"] = obj.get("translation_requirements", "")
+    if "output_mode" in obj:
+        mode = obj["output_mode"]
+        if organize or request["business_tag"].casefold() not in FINANCE_TAGS or mode not in ("prompt_only", "documents"):
+            raise JobError("INVALID_INPUT", "金融 submit 的 output_mode 支持 prompt_only 或 documents。")
+        request["output_mode"] = mode
     if organize:
         if request["business_tag"].casefold() != "im":
             raise JobError("INVALID_INPUT", "独立资料整理当前支持 IM。")
@@ -99,6 +106,8 @@ def accept(store, root, obj, capacity, organize=False):
                 record["material_pipeline"] = IM_PIPELINE
             elif request["business_tag"] == "专利":
                 record["material_pipeline"] = PATENT_PIPELINE
+            elif request["business_tag"].casefold() in FINANCE_TAGS and request.get("output_mode") != "documents":
+                record["material_pipeline"] = FINANCE_PIPELINE
         return store.accept(record, stage, root / "tasks" / task, capacity)
 
 
@@ -178,6 +187,8 @@ def create_material_app(settings, agent=run_agent):
                 async with asyncio.timeout(7200):
                     if job.get("material_pipeline") == PATENT_PIPELINE:
                         await run_patent_task(settings, folder, job, touch, agent)
+                    elif job.get("material_pipeline") == FINANCE_PIPELINE:
+                        await run_finance_task(settings, folder, job, touch, agent)
                     elif job.get("material_pipeline") == IM_PIPELINE or job["request"].get("processing_mode") == "organize":
                         await run_im_task(settings, folder, job, touch, agent)
                     else:
@@ -258,6 +269,7 @@ def create_material_app(settings, agent=run_agent):
                   "format_detection": "content", "markdown_filenames": True, "organize_business_tags": ["IM"],
                   "im_reading_prompt": IM_PIPELINE, "patent_reading_prompt": PATENT_PIPELINE,
                   "xlsx_cell_originals": True,
+                  "finance_prompt_only": FINANCE_PIPELINE,
                   "max_attachment_bytes_per_task": MAX_INPUT}
         if include_channels:
             channels = [{"execution_slot": i, "status": "idle"} for i in range(1, slots + 1)]

@@ -159,7 +159,10 @@ def test_localization_html_and_financial_amounts_via_submit(tmp_path, tag, expec
 
     with TestClient(create_material_app(settings(tmp_path), agent)) as client:
         assert client.get("/v1/ready", headers=AUTH).json()["xlsx_cell_originals"] is True
-        task = client.post(ROUTE, headers=AUTH, json=request([attachment], business_tag=tag)).json()["task_id"]
+        data = request([attachment], business_tag=tag)
+        if expected_query:
+            data["output_mode"] = "documents"
+        task = client.post(ROUTE, headers=AUTH, json=data).json()["task_id"]
         wait(client, task, "completed")
         result = client.get(f"{ROUTE}/{task}/result", headers=AUTH).json()
     md = result["documents_markdown"][0]["markdown"]

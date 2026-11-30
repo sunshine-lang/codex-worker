@@ -1,6 +1,6 @@
 # 项目材料预处理 Worker
 
-一次材料提交占用一个执行位。下游统一使用 `submit`，由 Worker 按业务标签分流。IM 自动整理材料后依据同版整理稿生成 Prompt，专利按定稿流程处理，其他标签沿用通用流程。输入可以没有附件，也可以包含 Word、XLSX、CSV、PDF、TXT。结果包含一份项目翻译 Prompt 和逐文件 Markdown。任务状态保存在材料服务自己的 SQLite 中。
+一次材料提交占用一个执行位。下游统一使用 `submit`，由 Worker 按业务标签分流。金融单直接从原始 Excel 提取一份项目 Prompt，交付的材料列表为空。IM 依据同版整理稿生成 Prompt，专利按定稿流程处理，其他标签沿用通用流程并交付逐文件 Markdown。任务状态保存在材料服务自己的 SQLite 中。[金融输入、返回字段与回填方式](../../README.md#金融-excel-只交付-prompt)
 
 ## 在现有 Windows Worker 服务器部署
 

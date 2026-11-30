@@ -1,8 +1,8 @@
 # 项目材料预处理 Worker
 
-把项目指南、工作簿、CSV、PDF、TXT 等原件和项目要求一并提交，即可取回一份供下游翻译模型使用的提示词，以及每份指南的原文 Markdown。这个分支 `codex/materials-preprocess-worker` 提供独立的材料服务，Windows 部署端口为 **8787**。调用方可以直接请求 Worker，也可以使用仓库自带的 Langflow 流程。
+把原件和项目要求一并提交，即可取回供下游翻译使用的项目 Prompt。这个分支 `codex/materials-preprocess-worker` 提供独立的材料服务，Windows 部署端口为 **8787**。调用方可以直接请求 Worker，也可以使用仓库自带的 Langflow 流程。
 
-下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。IM 自动整理原件，再依据整理稿生成 Prompt；专利使用独立复核后的定稿；金融、生科等标签沿用通用材料流程。一次提交取得一个任务号，完成后在同一个结果中取回 `translation_prompt` 和按附件顺序排列的 `documents_markdown`。零附件也可提交，提示词将依据业务标签、语向和文字要求生成。
+下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。金融从原始 Excel 直接生成一份 Prompt，返回空的 `documents_markdown`。IM 和专利依据各自的整理稿或复核定稿生成 Prompt，生科等标签走通用材料流程。这些模式随 Prompt 按附件顺序返回阅读稿。每笔提交取得一个任务号，零附件也可按文字要求生成 Prompt。
 
 ## 快速试用
 
@@ -116,11 +116,19 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 **Excel 富文本回填。** 阅读稿按原行展示可见文案。末尾的「回填原文」使用 JSON Lines，每条记录含 `sheet`、`cell` 和 `value`。它保留 `i18n` 表中非公式的文本、数字和布尔值，以及其他工作表中识别到的 HTML 文本。HTML 记录还提供可译文字的 `text_spans`，以 Unicode 码点计数，起点包含、终点不包含。使用原值作模板，按这些区间插入已做 HTML 文本转义的译文，沿用其余字符（包括标签、属性、链接、实体和空白）。[Python 回填实现](deployments/worker8788/source/src/codex_remote_worker/material_html.py)
 
-金融项目通过普通 `submit` 一次提交多份文案。每份阅读稿按源语言列列出带单位的数值及原行位置。项目 Prompt 按产品引用对应原行，保留金额、费率、付款方、起算点、期限和限定条件。在同时写有止损和杠杆的示例里，如果金额只写作 `position` 或 `position size` 且口径不明，交付会列出金额和原行供确认。
+### 金融 Excel 只交付 Prompt
+
+`business_tag="金融"` 或 `"finance"` 的新 `submit` 默认使用 `prompt_only`。支持原件直传的服务在 `GET /v1/ready` 返回 `finance_prompt_only="finance-prompt-only/1"`。将同一订单的原始 Excel 一次提交，表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹，结果为 `processing_mode="prompt_only"`、一份 `translation_prompt` 和 `documents_markdown=[]`。需要逐份阅读稿的金融订单可显式传 `output_mode="documents"`。
+
+Prompt 说明每个来源代号对应的文件、工作表和列。例如 `F1S1!A15` 指第一个文件的第一个工作表 A15。金额、费率、期限及限定条件随产品和原格列明。止损和杠杆示例中的仓位金额若缺少计算口径，写入 Prompt 的待确认项，译文保留原值与中性表述。
+
+建单端以同一组有序原件调用 `integrations/materials/finance_order.py prepare`，保存 `order.json` 和 `mapping.json`。8789 接收订单、该 Prompt 和空的 `reference_files`。取回真实结果后调用 `refill`，按版本、原格和文字区间写入新的工作簿副本。两个子命令的参数见 `--help`，需安装本分支 Worker 的 materials 依赖并使 `deployments/worker8788/source/src` 在 Python 导入路径内。
+
+线上实例尚未提供原件直传能力时，`prepare --requirements-file 项目要求.txt` 会同时从这些 Excel 输出 `8787-requirements.txt`。用 `integrations/materials/call.py submit` 指定相同的项目、标签和语向，以及 `--output-mode prompt_only --requirements-file 8787-requirements.txt`，附件数为零。收到结果后核对材料数组为空及 Prompt 的原格引用。此入口把结构化原行作为文字入参提交给 8787。
 
 ### 进度、重试与错误
 
-- `queued` 等待执行位，`running` 表示已开始。`stage` 可见 `transcribing`、`reading_documents`、`checking_page`、`generating_prompt` 或 `validating_result`。`documents_completed` 统计已准备好可交付 Markdown 的附件数，所有文件转写完后模型仍可能在综合提示词。结果以 `status = completed` 为准。
+- `queued` 等待执行位，`running` 表示已开始。`stage` 可见 `reading_source_rows`、`transcribing`、`reading_documents`、`checking_page`、`generating_prompt` 或 `validating_result`。`documents_completed` 统计已准备好供模型读取的原件数。结果以 `status = completed` 为准。
 - 收到 `task_id` 后用它查询。相同 `submission_key` 携带相同参数及同一组有序附件会返回原任务；同一个键改动内容返回 `409 IDEMPOTENCY_CONFLICT`。修改材料、重新生成结果或重跑已失败的任务时，使用新的键。
 - `failed` 或 `interrupted` 时读取状态对象的 `error.code`、`error.message` 和可用的 `current_file`。后台任务失败也能正常查询到状态（HTTP `200`）。尚在运行时取结果会收到 `409 RESULT_NOT_READY`。
 - `401 UNAUTHORIZED` 时检查材料令牌。`404 NOT_FOUND` 时检查任务号和目标实例。请求体过大可返回 `413`，字段、文件名或 Base64 不合规可返回 `422`。已受理的附件若内容不支持或损坏，在任务状态中返回失败文件名和原因。`429 QUEUE_FULL` 或 `503 MAINTENANCE` 时稍后用原提交键和原内容重试。

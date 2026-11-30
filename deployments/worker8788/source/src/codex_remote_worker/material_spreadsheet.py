@@ -197,6 +197,24 @@ def write_sheet(doc, archive, ws, remaining, originals):
     return used, populated
 
 
+def check_workbook_package(archive, max_package):
+    entries = archive.infolist()
+    if len(entries) > 12000 or sum(e.file_size for e in entries) > max_package:
+        raise JobError("LIMIT_EXCEEDED", "Excel 文档解包后过大。")
+    if "xl/workbook.xml" not in archive.NameToInfo or len(entries) != len(archive.NameToInfo):
+        raise JobError("INVALID_DOCUMENT", "需要结构完整的 XLSX 工作簿。")
+    for name in archive.namelist():
+        if name.startswith(("xl/richData/", "xl/cellimages", "xl/vbaProject")):
+            raise JobError("UNSUPPORTED_DOCUMENT", "此工作簿含不支持的单元格图片或宏。")
+        if name.endswith(".rels"):
+            for rel in xml(archive, name):
+                kind = rel.get("Type", "")
+                if name.lower().endswith(".vml.rels") and kind.endswith("/image"):
+                    raise JobError("UNSUPPORTED_DRAWING", "Excel 含旧式 VML 图片，请先改为单元格锚点截图。")
+                if rel.get("TargetMode") == "External" and not kind.endswith("/hyperlink"):
+                    raise JobError("EXTERNAL_RESOURCE", "请嵌入 Excel 引用的外部资源。")
+
+
 def workbook_view(source, folder, max_package, max_delivery):
     """Read sparse worksheets; each picture occurrence gets a sheet/row/column label."""
     doc = Document()
@@ -206,21 +224,7 @@ def workbook_view(source, folder, max_package, max_delivery):
         with zipfile.ZipFile(source) as archive, (folder / "xlsx-cells.jsonl").open(
             "w", encoding="utf-8", newline="\n"
         ) as originals:
-            entries = archive.infolist()
-            if len(entries) > 12000 or sum(e.file_size for e in entries) > max_package:
-                raise JobError("LIMIT_EXCEEDED", "Excel 文档解包后过大。")
-            if "xl/workbook.xml" not in archive.NameToInfo or len(entries) != len(archive.NameToInfo):
-                raise JobError("INVALID_DOCUMENT", "需要结构完整的 XLSX 工作簿。")
-            for name in archive.namelist():
-                if name.startswith(("xl/richData/", "xl/cellimages", "xl/vbaProject")):
-                    raise JobError("UNSUPPORTED_DOCUMENT", "此工作簿含不支持的单元格图片或宏。")
-                if name.endswith(".rels"):
-                    for rel in xml(archive, name):
-                        kind = rel.get("Type", "")
-                        if name.lower().endswith(".vml.rels") and kind.endswith("/image"):
-                            raise JobError("UNSUPPORTED_DRAWING", "Excel 含旧式 VML 图片，请先改为单元格锚点截图。")
-                        if rel.get("TargetMode") == "External" and not kind.endswith("/hyperlink"):
-                            raise JobError("EXTERNAL_RESOURCE", "请嵌入 Excel 引用的外部资源。")
+            check_workbook_package(archive, max_package)
             workbook = load_workbook(source, read_only=True, rich_text=True, data_only=True, keep_links=False)
             try:
                 if len(workbook.worksheets) != len(workbook.sheetnames):

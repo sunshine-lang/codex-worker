@@ -53,6 +53,19 @@ def test_partially_upgraded_item_is_reported(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_finance_delivery_with_source_files_and_zero_materials(tmp_path):
+    data = {**result(), "processing_mode": "prompt_only"}
+    names = ["terms.xlsx", "rates.xlsx"]
+    save(tmp_path, data, names, expected_mode="prompt_only")
+    assert [p.name for p in tmp_path.glob("*.md")] == ["翻译Prompt.md"]
+    attempts = [(result(), None), (result(), "prompt_only"), (data, "documents"),
+                ({**data, "documents_markdown": [{"source_filename": "terms.xlsx", "markdown": "旧阅读稿"}]}, "prompt_only")]
+    for reply, mode in attempts:
+        with pytest.raises(ValueError):
+            save(tmp_path/"wrong", reply, names, expected_mode=mode)
+    assert not (tmp_path/"wrong").exists()
+
+
 @pytest.mark.parametrize("export_files", [False, True])
 def test_result_command_preserves_json_mode_and_can_save_delivered_names(tmp_path, monkeypatch, export_files):
     here = Path(__file__).parent

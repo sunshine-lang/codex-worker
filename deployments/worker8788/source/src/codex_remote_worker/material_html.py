@@ -81,6 +81,14 @@ def html_text_spans(source):
         parser.close()
     except (ValueError, AssertionError):
         return []
+    return _editable_ranges(source, parser.ranges)
+
+
+def plain_text_spans(source):
+    return _editable_ranges(source, [(0, len(source))])
+
+
+def _editable_ranges(source, ranges):
     protected = [m.span() for m in PROTECTED_TEXT.finditer(source)]
     ends = [end for _, end in protected]
     edits = []
@@ -90,7 +98,7 @@ def html_text_spans(source):
         if any(char.isalpha() for char in part):
             edits.append([start + len(part) - len(part.lstrip()), start + len(part.rstrip())])
 
-    for start, end in parser.ranges:
+    for start, end in ranges:
         index = bisect_right(ends, start)
         while index < len(protected) and protected[index][0] < end:
             before, after = protected[index]

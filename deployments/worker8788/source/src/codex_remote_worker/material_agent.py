@@ -256,7 +256,14 @@ class MaterialSession:
                     {"type": "inputImage", "imageUrl": url}]
         if name != "material_read":
             raise ValueError("未知材料工具。")
-        offset = args.get("offset")
+        chunk, next_offset = self.read_chunk(index, args.get("offset"), filename)
+        value = {"document": index, "markdown_filename": filename, "reference": entry["reference"], "markdown": chunk,
+                 "next_offset": next_offset}
+        if args.get("offset") == 0 and (folder / "pdf-pages.json").is_file():
+            value["pages_to_view"] = sorted(p for doc, p in self.pending_pdf_pages if doc == index)
+        return [{"type": "inputText", "text": json.dumps(value, ensure_ascii=False)}]
+
+    def read_chunk(self, index, offset, filename):
         if type(offset) is not int or not 0 <= offset <= self.read_to[index]:
             raise ValueError(f"可从偏移 0 到 {self.read_to[index]} 之间开始读取。")
         text = self.read_source(index)
@@ -266,11 +273,7 @@ class MaterialSession:
             self.finished.add(index)
         self.update("reading_documents", f"已读取至 {end}/{len(text)} 字符", filename)
         self.finish_reading()
-        value = {"document": index, "markdown_filename": filename, "reference": entry["reference"], "markdown": text[offset:end],
-                 "next_offset": end if end < len(text) else None}
-        if offset == 0 and (folder / "pdf-pages.json").is_file():
-            value["pages_to_view"] = sorted(p for doc, p in self.pending_pdf_pages if doc == index)
-        return [{"type": "inputText", "text": json.dumps(value, ensure_ascii=False)}]
+        return text[offset:end], end if end < len(text) else None
 
     def prompt(self, final):
         if len(self.finished) != len(self.docs):

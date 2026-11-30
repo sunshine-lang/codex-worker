@@ -73,7 +73,7 @@ def settings(root, slots=2):
                            service_token=SecretStr(AUTH["Authorization"][7:]))
 
 
-def request(documents=(), *, business_tag="金融"):
+def request(documents=(), *, business_tag="通用"):
     return {"project_name": "同名项目", "business_tag": business_tag, "source_language": "en",
             "target_language": "zh-CN", "translation_requirements": "设备手册",
             "submission_key": str(uuid.uuid4()), "documents": list(documents)}
