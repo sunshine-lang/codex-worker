@@ -13,7 +13,7 @@ from urllib.parse import quote, unquote
 from lxml import etree
 
 from .common import JobError
-from .material_documents import PDF_RENDER_LOCK
+from .material_documents import PDF_RENDER_LOCK, standalone_markdown
 from .material_organize import INLINE_CODE, markdown_parts
 
 PIPELINE = "patent-reading-prompt/1"
@@ -67,7 +67,7 @@ def _word_revisions(source, folder):
 
 
 def _word_source(source, folder):
-    text = (folder / "source.md").read_text(encoding="utf-8")
+    text = standalone_markdown(folder, inline_media=False)
     if (folder / "text-source.json").is_file():
         return {"pages": [], "parts": [text], "views": [], "revisions": []}
     parts, views = [], []

@@ -148,6 +148,8 @@ async def run_im_task(settings, folder, job, touch, agent):
 
 def publish_result(folder, session, agent_result):
     try:
+        if session.position_queries:
+            agent_result = agent_result.rstrip() + "\n\n## 原行待确认\n\n" + "\n".join(session.position_queries)
         prompt = resolve_references(agent_result, session.docs)
     except ValueError as exc:
         raise JobError("INCOMPLETE_DELIVERY", str(exc)) from exc
@@ -255,6 +257,7 @@ def create_material_app(settings, agent=run_agent):
                   "execution_slot_unit": "whole_submission", "document_types": DOCUMENT_TYPES,
                   "format_detection": "content", "markdown_filenames": True, "organize_business_tags": ["IM"],
                   "im_reading_prompt": IM_PIPELINE, "patent_reading_prompt": PATENT_PIPELINE,
+                  "xlsx_cell_originals": True,
                   "max_attachment_bytes_per_task": MAX_INPUT}
         if include_channels:
             channels = [{"execution_slot": i, "status": "idle"} for i in range(1, slots + 1)]

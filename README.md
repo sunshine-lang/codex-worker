@@ -114,6 +114,10 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 **XLSX 行与截图。** 上传原始工作簿。Worker 在任务目录内按工作表、原行号、单元格地址及合并范围转写，将一个或两个单元格锚点定位的内嵌截图放入对应的行；同一行可有多张图，裁剪的图片采用可见区域。模型可查看逐行转写稿的页图。结果保留输入的 `.xlsx` 文件名。公式使用已保存的计算值，缺少缓存时显示可读公式。宏、外链图片、无行锚点的图形和 DISPIMG 单元格图片不在此次支持范围内。
 
+**Excel 富文本回填。** 阅读稿按原行展示可见文案。末尾的「回填原文」使用 JSON Lines，每条记录含 `sheet`、`cell` 和 `value`。它保留 `i18n` 表中非公式的文本、数字和布尔值，以及其他工作表中识别到的 HTML 文本。HTML 记录还提供可译文字的 `text_spans`，以 Unicode 码点计数，起点包含、终点不包含。使用原值作模板，按这些区间插入已做 HTML 文本转义的译文，沿用其余字符（包括标签、属性、链接、实体和空白）。[Python 回填实现](deployments/worker8788/source/src/codex_remote_worker/material_html.py)
+
+金融项目通过普通 `submit` 一次提交多份文案。每份阅读稿按源语言列列出带单位的数值及原行位置。项目 Prompt 按产品引用对应原行，保留金额、费率、付款方、起算点、期限和限定条件。在同时写有止损和杠杆的示例里，如果金额只写作 `position` 或 `position size` 且口径不明，交付会列出金额和原行供确认。
+
 ### 进度、重试与错误
 
 - `queued` 等待执行位，`running` 表示已开始。`stage` 可见 `transcribing`、`reading_documents`、`checking_page`、`generating_prompt` 或 `validating_result`。`documents_completed` 统计已准备好可交付 Markdown 的附件数，所有文件转写完后模型仍可能在综合提示词。结果以 `status = completed` 为准。

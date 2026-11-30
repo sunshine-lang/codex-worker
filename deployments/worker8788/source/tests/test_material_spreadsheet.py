@@ -13,6 +13,7 @@ from PIL import Image
 
 from codex_remote_worker.common import JobError
 from codex_remote_worker.material_documents import page_preview, standalone_markdown, transcribe
+from codex_remote_worker.material_html import html_text_spans, refill_html
 from codex_remote_worker.material_service import create_material_app
 from test_materials import AUTH, ROUTE, example_prompt, request, require_pandoc, settings, wait, word
 
@@ -129,3 +130,60 @@ def test_external_image_reference_fails_explicitly(tmp_path):
     with pytest.raises(JobError) as failure:
         transcribe(source, tmp_path/'output')
     assert failure.value.code == "EXTERNAL_RESOURCE"
+
+
+@pytest.mark.parametrize("tag, expected_query", [("金融", True), ("其他", False)])
+def test_localization_html_and_financial_amounts_via_submit(tmp_path, tag, expected_query):
+    require_pandoc()
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "i18n"
+    raw = ('<p class="msg">Fee &gt; 0.5% <a href="https://example.org/?a=1&amp;b=2">Go</a></p>\r\n'
+           '<p>&lt;https://example.org&gt; <img src="assets/inline.png" alt="Icon"></p>  ')
+    sheet.append(["en-US", "zh"])
+    sheet.append([raw])
+    sheet.append(["10x leverage, 5% stop-loss. Position size: 75 USDC", "Stop-loss, 5x leverage: 42 USDC position"])
+    sheet.append(["5% stop-loss, 10x leverage → 75 USDC position"])
+    sheet.append(["Stop-loss and leverage. Notional position size: 22 USDC"])
+    sheet.append(["// "])
+    book.create_sheet("普通表")["C4"] = raw
+    data = io.BytesIO()
+    book.save(data)
+    attachment = {"source_filename": "Messages.xlsx", "content_base64": base64.b64encode(data.getvalue()).decode()}
+    seen = []
+
+    async def agent(_settings, _root, session):
+        page = session.call("material_read", {"document": 0, "offset": 0})
+        seen.append(json.loads(page[0]["text"])["markdown"])
+        return example_prompt("[材料](material:0) 源行和可见文案。")
+
+    with TestClient(create_material_app(settings(tmp_path), agent)) as client:
+        assert client.get("/v1/ready", headers=AUTH).json()["xlsx_cell_originals"] is True
+        task = client.post(ROUTE, headers=AUTH, json=request([attachment], business_tag=tag)).json()["task_id"]
+        wait(client, task, "completed")
+        result = client.get(f"{ROUTE}/{task}/result", headers=AUTH).json()
+    md = result["documents_markdown"][0]["markdown"]
+    assert seen == [md]
+    before, block = md.split("```jsonl\n")
+    assert "Fee" in before and "Go" in before and 'class="msg"' not in before
+    cells = {(r["sheet"], r["cell"]): r["value"] for r in map(json.loads, block.removesuffix("```\n").splitlines())}
+    assert cells["i18n", "A2"] == cells["普通表", "C4"] == raw
+    assert cells["i18n", "A6"] == "// "
+    prompt = result["translation_prompt"]
+    assert ("金额口径待确认" in prompt) is expected_query
+    if expected_query:
+        assert "75 USDC" in prompt and "i18n!A3" in prompt and "i18n!A4" in prompt
+        assert "22 USDC" not in prompt and "42 USDC" not in prompt and "01-Messages.md" in prompt
+        assert "数值原行索引" in before and "75 USDC" in before.split("数值原行索引")[1]
+
+
+def test_refill_changes_only_visible_spans():
+    raw = ('🙂<P class="x"> [Sign up] &lt;https://example.org/?a=1&amp;b=2&gt; '
+           '<a href=\'https://example.org/?a=1&amp;b=2\'>Go</a> {{user}} '
+           '<!-- leave --> <style>.x {color:red}</style></P>\r\n ')
+    spans = html_text_spans(raw)
+    assert [raw[a:b] for a, b in spans] == ["Sign up", "Go"]
+    assert refill_html(raw, ["Sign up", "Go"]) == raw
+    assert refill_html(raw, ["注册", "打开 <详情>"]) == raw.replace("Sign up", "注册").replace(">Go<", ">打开 &lt;详情&gt;<")
+    with pytest.raises(ValueError):
+        refill_html(raw, ["少一段"])

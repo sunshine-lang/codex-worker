@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, time
 from io import BytesIO
+import json
 import posixpath
 from urllib.parse import unquote
 import zipfile
@@ -18,13 +19,13 @@ from openpyxl.utils.exceptions import InvalidFileException
 from PIL import Image, UnidentifiedImageError
 
 from .common import JobError
+from .material_html import html_text_spans, visible_html
 
 
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 DRAW = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 ART = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-
 
 def xml(archive, name):
     root = etree.fromstring(archive.read(name), etree.XMLParser(resolve_entities=False, no_network=True))
@@ -121,7 +122,7 @@ def add_value(paragraph, value, number_format):
             paragraph.add_run(f"（Excel 格式：{number_format}）")
 
 
-def write_row(doc, archive, sheet_name, index, cells, images, merged, formulas, remaining):
+def write_row(doc, archive, sheet_name, index, cells, images, merged, formulas, remaining, originals):
     used = 0
     doc.add_heading(f"第 {index} 行", level=2)
     for cell in cells:
@@ -132,12 +133,25 @@ def write_row(doc, archive, sheet_name, index, cells, images, merged, formulas, 
             if not expression:
                 raise JobError("INVALID_DOCUMENT", f"{sheet_name}!{loc} 缺少公式缓存和可读公式。")
             value = "=" + expression
-        used += len(str(value).encode("utf-8"))
+        literal = str(value) if isinstance(value, CellRichText) else value
+        visible = visible_html(literal) if isinstance(literal, str) and loc not in formulas else None
+        display = value if visible is None else visible
+        used += len(str(display).encode("utf-8"))
+        record = None
+        if (loc not in formulas and isinstance(literal, (str, int, float, bool))
+                and (sheet_name.casefold() == "i18n" or visible is not None)):
+            entry = {"sheet": sheet_name, "cell": loc, "value": literal}
+            if visible is not None:
+                entry["text_spans"] = html_text_spans(literal)
+            record = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+            used += len(record.encode("utf-8"))
         if used > remaining:
             raise JobError("LIMIT_EXCEEDED", "Excel 转写内容超过交付预算。")
+        if record is not None:
+            originals.write(record)
         paragraph = doc.add_paragraph()
         paragraph.add_run(merged.get(loc, loc) + "　")
-        add_value(paragraph, value, cell.number_format)
+        add_value(paragraph, display, cell.number_format)
     for _, col, _, media, crop in images:
         coordinate = f"{get_column_letter(col)}{index}"
         image, (w, h) = visible_image(archive.read(media), crop)
@@ -153,7 +167,7 @@ def write_row(doc, archive, sheet_name, index, cells, images, merged, formulas, 
     return used
 
 
-def write_sheet(doc, archive, ws, remaining):
+def write_sheet(doc, archive, ws, remaining, originals):
     used = 0
     populated = False
     # openpyxl's read-only sheet records the resolved OOXML part, including nonstandard names.
@@ -176,10 +190,10 @@ def write_sheet(doc, archive, ws, remaining):
         images = pictures.pop(i, [])
         if cells or images:
             populated = True
-            used += write_row(doc, archive, ws.title, i, cells, images, merged, formulas, remaining - used)
+            used += write_row(doc, archive, ws.title, i, cells, images, merged, formulas, remaining - used, originals)
     for i, images in sorted(pictures.items()):
         populated = True
-        used += write_row(doc, archive, ws.title, i, [], images, merged, formulas, remaining - used)
+        used += write_row(doc, archive, ws.title, i, [], images, merged, formulas, remaining - used, originals)
     return used, populated
 
 
@@ -189,7 +203,9 @@ def workbook_view(source, folder, max_package, max_delivery):
     used = 0
     populated = False
     try:
-        with zipfile.ZipFile(source) as archive:
+        with zipfile.ZipFile(source) as archive, (folder / "xlsx-cells.jsonl").open(
+            "w", encoding="utf-8", newline="\n"
+        ) as originals:
             entries = archive.infolist()
             if len(entries) > 12000 or sum(e.file_size for e in entries) > max_package:
                 raise JobError("LIMIT_EXCEEDED", "Excel 文档解包后过大。")
@@ -210,7 +226,7 @@ def workbook_view(source, folder, max_package, max_delivery):
                 if len(workbook.worksheets) != len(workbook.sheetnames):
                     raise JobError("UNSUPPORTED_DRAWING", "Excel 材料含独立图表页，请提供带单元格锚点的截图。")
                 for ws in workbook.worksheets:
-                    consumed, has_rows = write_sheet(doc, archive, ws, max_delivery - used)
+                    consumed, has_rows = write_sheet(doc, archive, ws, max_delivery - used, originals)
                     used += consumed
                     populated = populated or has_rows
             finally:

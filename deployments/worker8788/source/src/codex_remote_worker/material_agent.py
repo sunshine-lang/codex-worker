@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .common import JobError, Redactor, file_digest
 from .material_documents import MAX_DELIVERY, page_preview, standalone_markdown, transcribe
+from .material_finance import FINANCE_RULES, annotate_financial_rows
 from .material_organize import FIGURE_INSTRUCTIONS, checked_notes, figure_urls
 from .material_references import GUIDES, material_manifest, resolve_references
 
@@ -145,6 +146,8 @@ class MaterialSession:
         self.pending_pdf_pages = set()
         self.figure_counts = []
         self.seen_figures = set()
+        self.finance = self.request.get("business_tag", "").casefold() in {"金融", "finance"}
+        self.position_queries = []
 
     @property
     def tools(self):
@@ -152,7 +155,14 @@ class MaterialSession:
 
     @property
     def instructions(self):
-        return FIGURE_INSTRUCTIONS if self.organize else INSTRUCTIONS
+        if self.organize:
+            return FIGURE_INSTRUCTIONS
+        if self.finance:
+            instructions = INSTRUCTIONS + "\n\n" + FINANCE_RULES
+            if self.position_queries:
+                instructions += "\n以下已定位的疑点会随 Prompt 交付，相关正文须保持原文口径。\n" + "\n".join(self.position_queries)
+            return instructions
+        return INSTRUCTIONS
 
     def model_documents(self):
         docs = [
@@ -166,7 +176,7 @@ class MaterialSession:
         return docs
 
     def read_source(self, index):
-        return (self.root / "documents" / str(index) / "source.md").read_text(encoding="utf-8")
+        return standalone_markdown(self.root / "documents" / str(index), inline_media=False)
 
     @property
     def reading_complete(self):
@@ -191,6 +201,8 @@ class MaterialSession:
         if file_digest(source) != entry["sha256"]:
             raise JobError("INPUT_CHANGED", "原始文档与提交时不一致。")
         transcribe(source, folder)
+        if self.finance:
+            self.position_queries.extend(annotate_financial_rows(folder, entry["reference"], self.request["source_language"]))
         # Keep the lightweight reading view and the standalone deliverable separate (inline images can be large).
         data = standalone_markdown(folder, MAX_DELIVERY - self.markdown_bytes).encode("utf-8")
         if self.organize:

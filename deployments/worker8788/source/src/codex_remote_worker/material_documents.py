@@ -225,14 +225,23 @@ def transcribe(source, folder, *, inline_delivery=True):
     return output
 
 
-def standalone_markdown(folder, remaining=MAX_DELIVERY):
+def standalone_markdown(folder, remaining=MAX_DELIVERY, *, inline_media=True):
     text = (folder / "source.md").read_text(encoding="utf-8")
     assets = (folder / "assets").resolve()
     used = len(text.encode("utf-8"))
+    cells = folder / "xlsx-cells.jsonl"
+    appendix = ""
+    if cells.is_file() and cells.stat().st_size:
+        header = ("\n\n## 回填原文\n\n每行 JSON 记录工作表、单元格和原值。HTML 的 text_spans 是可译文字在原值中的"
+                  " Unicode 字符区间，按起点包含、终点不包含计算。只替换这些区间，其余字符原样保留。\n\n```jsonl\n")
+        used += len(header.encode("utf-8")) + cells.stat().st_size + 4
+        if used <= remaining:
+            # Append after media binding so literal HTML src/href and entities stay byte-exact.
+            appendix = header + cells.read_text(encoding="utf-8") + "```\n"
     if used > remaining:
         raise JobError("LIMIT_EXCEEDED", "Markdown 交付内容超过 96 MiB。")
-    if (folder / "text-source.json").is_file():
-        return text  # Source text may literally contain Markdown image and HTML src examples.
+    if not inline_media or (folder / "text-source.json").is_file():
+        return text + appendix
     def inline(match):
         nonlocal used
         path = (folder / unquote(match["path"])).resolve()
@@ -246,7 +255,7 @@ def standalone_markdown(folder, remaining=MAX_DELIVERY):
         return match["prefix"] + "data:" + mime + ";base64," + encoded
     # PDF text is literal, even when it contains an example link to assets/.
     references = PDF_PAGE_IMAGE if (folder / "pdf-pages.json").is_file() else MEDIA_URL
-    return references.sub(inline, text)
+    return references.sub(inline, text) + appendix
 
 
 def page_preview(source, folder, page):
