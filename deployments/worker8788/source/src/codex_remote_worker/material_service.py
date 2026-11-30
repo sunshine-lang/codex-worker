@@ -18,6 +18,8 @@ from .common import JobError, canonical, digest, now, safe_name, write_json
 from .material_agent import MaterialSession, run_agent, run_material_io
 from .finance_source import FINANCE_TAGS, PIPELINE as FINANCE_PIPELINE
 from .material_prompt_only import run_finance_task
+from .material_image_source import image_key
+from .material_markdown_session import prepare_markdown_readings
 from .material_patent_session import run_patent_task
 from .material_documents import DOCUMENT_TYPES, MAX_DELIVERY
 from .material_organize import organize_documents
@@ -37,7 +39,7 @@ IM_PIPELINE = "im-reading-prompt/1"
 def public(job):
     fields = ("project_name", "status", "stage", "documents_completed", "documents_total",
               "current_file", "recent_action", "execution_slot", "created_at", "updated_at", "error",
-              "material_pipeline", "reading_copy_sha256")
+              "material_pipeline", "reading_copy_sha256", "markdown_image_assets_received")
     return {"task_id": job["job_id"], "submission_key": job["request_key"],
             **{field: job[field] for field in fields if field in job}}
 
@@ -97,13 +99,39 @@ def accept(store, root, obj, capacity, organize=False):
             # Keep legacy storage names (and idempotency fingerprints); unfamiliar suffixes stay inert.
             stored = f"{index:04d}" + (suffix if suffix[1:] in DOCUMENT_TYPES else ".input")
             (stage / "input" / stored).write_bytes(raw)
-            manifest.append({"source_filename": name, "stored_name": stored, "sha256": digest(raw)})
+            entry = {"source_filename": name, "stored_name": stored, "sha256": digest(raw)}
+            assets = obj_doc.get("image_assets", [])
+            if not isinstance(assets, list) or len(assets) > 256 or (assets and suffix not in (".md", ".markdown")):
+                raise JobError("INVALID_DOCUMENT", "image_assets 需要是 Markdown 的图片清单。")
+            refs = set()
+            for number, asset in enumerate(assets):
+                ref = asset.get("ref") if isinstance(asset, dict) else None
+                if not isinstance(ref, str) or not ref or len(ref) > 4096 or image_key(ref) in refs:
+                    raise JobError("INVALID_DOCUMENT", "Markdown 配图引用为空、重复或过长。")
+                refs.add(image_key(ref))
+                encoded_image = asset.get("content_base64")
+                limit = min(MAX_INPUT-total, 16*1024*1024)
+                if not isinstance(encoded_image, str) or len(encoded_image) > 4*((limit+2)//3):
+                    raise JobError("LIMIT_EXCEEDED", "Markdown 配图超过附件接收大小。")
+                try:
+                    image = base64.b64decode(encoded_image, validate=True)
+                except ValueError as exc:
+                    raise JobError("INVALID_DOCUMENT", "Markdown 配图编码无效。") from exc
+                if not image or len(image) > limit:
+                    raise JobError("INVALID_DOCUMENT", "Markdown 配图为空或过大。")
+                total += len(image)
+                blob = f"{index:04d}-image-{number:04d}"
+                (stage / "input" / blob).write_bytes(image)
+                entry.setdefault("image_assets", []).append({"ref": ref, "stored_name": blob, "sha256": digest(image)})
+            manifest.append(entry)
         timestamp = now()
         record = {"job_id": task, "request_key": key, "fingerprint": digest(canonical([request, manifest])),
                   "request": request, "project_name": request["project_name"], "documents": manifest,
                   "status": "queued", "stage": "queued", "documents_completed": 0, "documents_total": len(docs),
                   "created_at": timestamp, "updated_at": timestamp, "recent_action": "已收妥本次项目材料"}
         # Route new submissions outside the fingerprint. Replays retain the original job and pipeline.
+        if any(Path(d["source_filename"]).suffix.lower() in (".md", ".markdown") for d in manifest):
+            record["markdown_image_assets_received"] = sum(len(d.get("image_assets", [])) for d in manifest)
         if not organize:
             if request["business_tag"].casefold() == "im":
                 record["material_pipeline"] = IM_PIPELINE
@@ -188,6 +216,8 @@ def create_material_app(settings, agent=run_agent):
             try:
                 touch(execution_slot=slot, recent_action="已取得执行通道")
                 async with asyncio.timeout(7200):
+                    if job.get("material_pipeline") != PATENT_PIPELINE:
+                        await prepare_markdown_readings(settings, folder, job, touch, agent)
                     if job.get("material_pipeline") == PATENT_PIPELINE:
                         await run_patent_task(settings, folder, job, touch, agent)
                     elif job.get("material_pipeline") == FINANCE_PIPELINE:
@@ -268,9 +298,10 @@ def create_material_app(settings, agent=run_agent):
     @app.get("/v1/ready")
     async def ready(include_channels: bool = False):
         result = {"ready": True, "service": "materials", "execution_slots": slots,
-                  "execution_slot_unit": "whole_submission", "document_types": DOCUMENT_TYPES,
+                  "execution_slot_unit": "whole_submission", "document_types": (*DOCUMENT_TYPES, "md", "markdown"),
                   "format_detection": "content", "markdown_filenames": True, "organize_business_tags": ["im", "IM"],
                   "business_tags": ["patent", "im", "ict", "life_science", "finance", "game"],
+                  "markdown_image_text": True,
                   "im_reading_prompt": IM_PIPELINE, "patent_reading_prompt": PATENT_PIPELINE,
                   "xlsx_cell_originals": True,
                   "finance_prompt_only": FINANCE_PIPELINE,

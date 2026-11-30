@@ -114,7 +114,26 @@ class MaterialsGateway(Component):
             size += len(raw)
             if size > MAX_INPUT_BYTES:
                 raise ValueError("本次附件总量超过 256 MiB。")
-            payload["documents"].append({"source_filename": name, "content_base64": encoded})
+            forwarded = {"source_filename": name, "content_base64": encoded}
+            assets = doc.get("image_assets", [])
+            if not isinstance(assets, list) or len(assets) > 256 or (assets and Path(name).suffix.lower() not in (".md", ".markdown")):
+                raise ValueError("image_assets 需要是 Markdown 的图片清单。")
+            for image in assets:
+                if not isinstance(image, dict) or not isinstance(image.get("ref"), str):
+                    raise ValueError("每张 Markdown 配图需要 ref。")
+                data = image.get("content_base64")
+                limit = min(16*1024*1024, MAX_INPUT_BYTES-size)
+                if not isinstance(data, str) or len(data) > 4*((limit+2)//3):
+                    raise ValueError("Markdown 配图超过接收限制。")
+                try:
+                    decoded = base64.b64decode(data, validate=True)
+                except ValueError as exc:
+                    raise ValueError("Markdown 配图编码无效。") from exc
+                if not decoded or len(decoded) > limit:
+                    raise ValueError("Markdown 配图为空或过大。")
+                size += len(decoded)
+                forwarded.setdefault("image_assets", []).append({"ref": image["ref"], "content_base64": data})
+            payload["documents"].append(forwarded)
         return payload
 
     async def dispatch(self) -> Message:

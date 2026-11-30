@@ -28,6 +28,7 @@ def main():
     text.add_argument("--requirements", default="")
     text.add_argument("--requirements-file", type=Path, help="从 UTF-8 文件读取完整文字要求")
     submit.add_argument("--document", type=Path, action="append", default=[])
+    submit.add_argument("--image", type=Path, action="append", default=[], help="允许读取 Markdown 目录外的指定配图")
     submit.add_argument("--submission-key", type=uuid.UUID)
     submit.add_argument("--output-mode", choices=("prompt_only", "documents"), help=argparse.SUPPRESS)
     sub.add_parser("status").add_argument("task_id")
@@ -44,12 +45,20 @@ def main():
     if args.operation in ("submit", "organize"):
         submission = str(args.submission_key or uuid.uuid4())
         print("submission_key=" + submission, file=sys.stderr, flush=True)
+        if args.image or any(p.suffix.lower() in (".md", ".markdown") for p in args.document):
+            if __package__:
+                from .material_client import make_documents
+            else:
+                from material_client import make_documents
+            documents = make_documents(args.document, args.image)
+        else:
+            documents = [{"source_filename": p.name, "content_base64": base64.b64encode(p.read_bytes()).decode("ascii")}
+                         for p in args.document]
         payload.update(project_name=args.project_name, business_tag=args.business_tag,
                        source_language=args.source_language, target_language=args.target_language,
                        translation_requirements=(args.requirements_file.read_text(encoding="utf-8-sig")
                                                  if args.requirements_file else args.requirements), submission_key=submission,
-                       documents=[{"source_filename": p.name, "content_base64": base64.b64encode(p.read_bytes()).decode("ascii")}
-                                  for p in args.document])
+                       documents=documents)
         if args.output_mode:
             payload["output_mode"] = args.output_mode
     else:

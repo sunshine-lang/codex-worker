@@ -2,13 +2,13 @@
 
 把原件和项目要求一并提交，即可取回供下游翻译使用的项目 Prompt。这个分支 `codex/materials-preprocess-worker` 提供独立的材料服务，Windows 部署端口为 **8787**。调用方可以直接请求 Worker，也可以使用仓库自带的 Langflow 流程。
 
-下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。金融从原始 Excel 直接生成一份 Prompt，返回空的 `documents_markdown`。IM 和专利依据各自的整理稿或复核定稿生成 Prompt，ICT、生科和游戏走通用材料流程。这些模式随 Prompt 按附件顺序返回阅读稿。每笔提交取得一个任务号，零附件也可按文字要求生成 Prompt。
+下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。金融从原始 Excel 或 Markdown 生成一份 Prompt，返回空的 `documents_markdown`。IM 和专利依据各自的整理稿或复核定稿生成 Prompt，ICT、生科和游戏走通用材料流程。这些模式随 Prompt 按附件顺序返回阅读稿。每笔提交取得一个任务号，零附件也可按文字要求生成 Prompt。
 
 ## 快速试用
 
 以下三段在同一个 PowerShell 7.1+ 会话中依次执行。准备一份自己的项目材料，例如 Word、Excel、CSV、PDF 或 TXT。在 Worker 主机上可用默认的回环地址；从下游机器调用时，先把 `MATERIALS_WORKER_URL` 设为下游可访问的 Worker 基础地址，例如 `http://<Worker 主机>:8787` 或已配置的 HTTPS 代理地址。令牌使用安装时生成的**材料 Worker 专用令牌**，获取方式见下文 Windows 部署一节。
 
-**1. 确认服务身份。** 预期返回 `service = materials`、`ready = true` 和执行位数，`format_detection` 为 `content`。支持交付文件名的新版本同时返回 `markdown_filenames: true`。`document_types` 列出常见可读格式 `doc`、`docx`、`xlsx`、`pdf`、`csv`、`txt`。
+**1. 确认服务身份。** 预期返回 `service = materials`、`ready = true` 和执行位数，`format_detection` 为 `content`。支持交付文件名的新版本同时返回 `markdown_filenames: true`。`document_types` 列出常见可读格式 `doc`、`docx`、`xlsx`、`pdf`、`csv`、`txt`、`md`、`markdown`。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -127,9 +127,19 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 **Excel 富文本回填。** 阅读稿按原行展示可见文案。末尾的「回填原文」使用 JSON Lines，每条记录含 `sheet`、`cell` 和 `value`。它保留 `i18n` 表中非公式的文本、数字和布尔值，以及其他工作表中识别到的 HTML 文本。HTML 记录还提供可译文字的 `text_spans`，以 Unicode 码点计数，起点包含、终点不包含。使用原值作模板，按这些区间插入已做 HTML 文本转义的译文，沿用其余字符（包括标签、属性、链接、实体和空白）。[Python 回填实现](deployments/worker8788/source/src/codex_remote_worker/material_html.py)
 
+### Markdown 图片转文字
+
+六个业务标签均支持 `.md` 和 `.markdown` 原件。按原顺序在正文写入“〔原图 N〕＋图示说明”，保留可辨的文字、对应关系和适用条件。专利沿用独立复核；金融单使用内部图文生成一份 Prompt，`documents_markdown` 为空。ICT、生科、游戏和 IM 的 Markdown 阅读稿直接返回转写后的正文。可以在同一笔提交中混用 Markdown 与该业务原有的附件类型。
+
+- Markdown 内嵌的 Base64 图片由 Worker 解码。支持行内图片、引用式图片和 HTML 图片标签。代码里的图片用法按字面保留，编码内容省略。
+- 相对路径以每份 Markdown 所在目录为准。新版联调客户端会读取该目录中的被引用配图。目录外图片可用 `--image "实际图片路径"` 逐个授权。单独上传一个引用本机路径的 Markdown 时，远端无法读取本机文件。
+- 使用原始 API 或 Langflow 已上传文件时，每个 Markdown 附件可带可选数组 `image_assets`。每项含 `ref`（与原文对应的路径或网址）和 `content_base64`（该图片原始字节的 Base64）。配图计入整单 256 MiB 限额，不单独占用材料名额，原 Markdown 字节和文件名照常传入。需要登录的图片可由调用方取回后按相同引用随单提供。
+- HTTP/HTTPS 图片由 Worker 读取公开可达的图片地址，验证各跳转目标和实际图片数据。单图最多 16 MiB、3200 万像素，当前接受 Pillow 可读的单画面位图。缺少文件、链接失效、格式不支持或图中字迹不清时在对应位置标为待确认。
+- 在 `GET /v1/ready` 核对 `markdown_image_text: true`。含 Markdown 的新任务在受理和状态回执返回 `markdown_image_assets_received`（收到的随单配图数，内嵌和网址图片另行识别）。返回给下游的图文和 Prompt 使用文字说明。升级时同步安装 Worker、更新 Langflow 材料节点并更换客户端。
+
 ### 金融 Excel 只交付 Prompt
 
-新金融单通过普通 `submit` 提交，将 `business_tag` 填为 `finance`，在 `documents` 中按顺序放入原始 Excel。表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹。无论提交几份 Excel，结果均只有以下两个字段。
+新金融单通过普通 `submit` 提交，将 `business_tag` 填为 `finance`，在 `documents` 中按顺序放入原始 Excel 或 Markdown。Excel 表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹。无论提交几份输入材料，结果均只有以下两个字段。
 
 ```json
 {"translation_prompt": "本单完整的翻译 Prompt 正文", "documents_markdown": []}

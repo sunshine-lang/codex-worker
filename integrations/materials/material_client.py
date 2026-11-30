@@ -80,8 +80,153 @@ def call(key, operation, **fields):
     return value
 
 
-def make_documents(paths):
+def local_image_refs(text):
+    """Find common local Markdown/HTML attachments; the Worker parses the full GFM document."""
+    import html
+    from html.parser import HTMLParser
+    from urllib.parse import unquote
+
+    text = re.sub(
+        r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/=%]+", "data:,", text, flags=re.I
+    )
+    lines, fence = [], ""
+    for line in text.splitlines():
+        line = re.sub(r"^(?: {0,3}> ?)+", "", line)
+        if fence:
+            if re.fullmatch(
+                r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", line
+            ):
+                fence = ""
+            continue
+        start = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if start:
+            fence = start[1]
+        elif not line.startswith(("    ", "\t")):
+            lines.append(line)
+    text = re.sub(
+        r"<!--.*?-->|(?<!`)(`+)(?!`).*?\1(?!`)", "", "\n".join(lines), flags=re.S
+    )
+    label = r"((?:\\.|[^\]\\])*)"
+    dest = r"(?:<([^>\n]+)>|((?:\\.|[^\s()<>]|\((?:[^()\s]|\([^()\s]*\))*\))+))"
+    refs = [
+        a or b for a, b in re.findall(r"(?<!\\)!\[(?:\\.|[^\]\\])*\]\(\s*" + dest, text)
+    ]
+    refs.extend(
+        line.strip()
+        for line in text.splitlines()
+        if re.fullmatch(
+            r"[^\s<>]+\.(?:png|jpe?g|webp|gif|bmp|tiff?)(?:[?#]\S*)?",
+            line.strip(),
+            re.I,
+        )
+    )
+    definitions = {
+        k.casefold(): a or b
+        for k, a, b in re.findall(r"(?m)^ {0,3}\[" + label + r"\]:\s*" + dest, text)
+    }
+    for alt, key in re.findall(
+        r"(?<!\\)!\[" + label + r"\](?!\()(?:\[" + label + r"\])?", text
+    ):
+        if (key or alt).casefold() in definitions:
+            refs.append(definitions[(key or alt).casefold()])
+
+    class HtmlRefs(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag in ("img", "source"):
+                fields = dict(attrs)
+                if tag == "img":
+                    refs.append(fields.get("src") or fields.get("data-src") or "")
+                srcset = (fields.get("srcset") or "").strip()
+                if srcset and not srcset.lower().startswith("data:"):
+                    refs.append(
+                        srcset.split(",")[0].strip().split()[0]
+                        if srcset.split(",")[0].strip()
+                        else ""
+                    )
+
+    parser = HtmlRefs()
+    parser.feed(text)
+    return list(
+        dict.fromkeys(
+            unquote(html.unescape(re.sub(r"\\([() ])", r"\1", s)))
+            .removeprefix("./")
+            .replace("\\", "/")
+            for s in refs
+            if s and not s.lower().startswith(("data:", "http:", "https:", "//"))
+        )
+    )
+
+
+def markdown_image_assets(path, raw, allowed, remaining):
+    from urllib.parse import urlsplit
+
+    for codec in (
+        "utf-8-sig",
+        "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "gb18030",
+    ):
+        try:
+            text = raw.decode(codec)
+            break
+        except UnicodeError:
+            continue
+    else:
+        return [], 0
+    folder = path.parent.resolve()
+    assets, used = [], 0
+    refs = local_image_refs(text)
+    for ref in refs:
+        if len(ref) > 4096 or "\x00" in ref:
+            continue
+        candidate = Path(ref.split("?", 1)[0].split("#", 1)[0])
+        if ref.startswith("file:"):
+            candidate = Path(urlsplit(ref).path)
+            if os.name == "nt" and re.match(
+                r"^/[A-Za-z]:", str(candidate).replace("\\", "/")
+            ):
+                candidate = Path(str(candidate)[1:])
+        try:
+            data_path = (folder / candidate).resolve()
+            if data_path not in allowed and (
+                not data_path.is_relative_to(folder) or ref.startswith("file:")
+            ):
+                continue
+            if not data_path.is_file() or data_path.stat().st_size > 16 * 1024 * 1024:
+                continue
+            with data_path.open("rb") as f:
+                header = f.read(16)
+                if not (
+                    header.startswith(
+                        (
+                            b"\x89PNG\r\n\x1a\n",
+                            b"\xff\xd8\xff",
+                            b"GIF87a",
+                            b"GIF89a",
+                            b"BM",
+                            b"II*\0",
+                            b"MM\0*",
+                            b"\0\0\1\0",
+                        )
+                    )
+                    or (header[:4] == b"RIFF" and header[8:12] == b"WEBP")
+                ):
+                    continue
+                if used + data_path.stat().st_size > remaining:
+                    raise ValueError("原件与 Markdown 配图合计超过附件限额。")
+                data = header + f.read(min(remaining - used, 16 * 1024 * 1024) + 1)
+        except (OSError, RuntimeError):
+            continue
+        if len(data) > min(remaining - used, 16 * 1024 * 1024):
+            raise ValueError("读取 Markdown 配图时超过附件限额。")
+        used += len(data)
+        assets.append(
+            {"ref": ref, "content_base64": base64.b64encode(data).decode("ascii")}
+        )
+    return assets, used
+
+
+def make_documents(paths, image_files=()):
     """按传入顺序读取文件，保留原文件名。"""
+    allowed = {p.resolve() for p in image_files}
     documents, total = [], 0
     for path in paths:
         if path.stat().st_size > MAX_BYTES - total:
@@ -90,7 +235,13 @@ def make_documents(paths):
         total += len(raw)
         if not raw or total > MAX_BYTES:
             raise ValueError(f"附件为空或合计过大：{path.name}")
-        documents.append({"source_filename": path.name, "content_base64": base64.b64encode(raw).decode("ascii")})
+        item = {"source_filename": path.name, "content_base64": base64.b64encode(raw).decode("ascii")}
+        if path.suffix.lower() in (".md", ".markdown"):
+            assets, size = markdown_image_assets(path, raw, allowed, MAX_BYTES-total)
+            if assets:
+                item["image_assets"] = assets
+            total += size
+        documents.append(item)
     return documents
 
 
@@ -106,6 +257,12 @@ def check_result(result, names=None, business_tag=None):
         raise ValueError("该任务未返回专利定稿，请核对 8787 是否已支持 patent 发送值。")
     if not all(isinstance(doc, dict) for doc in docs):
         raise ValueError("材料列表中有无效条目。")
+    md_docs = [doc for doc in docs if Path(str(doc.get("source_filename", ""))).suffix.lower() in (".md", ".markdown")]
+    if md_docs or any(Path(n).suffix.lower() in (".md", ".markdown") for n in (names or [])):
+        texts = [prompt or "", *(doc.get("markdown", "") for doc in md_docs)]
+        if any(isinstance(text, str) and re.search(r"data:image/[^,\s]+;base64,[A-Za-z0-9+/]{8}", text, re.I)
+               for text in texts):
+            raise ValueError("Markdown 交付中仍有图片编码，请核实图片转写结果。")
     if not finance and names is not None and [doc.get("source_filename") for doc in docs] != names:
         raise ValueError("返回附件与提交清单的文件名或顺序不同。")
     return prompt, docs, organized
@@ -157,6 +314,7 @@ def main():
     args.add_argument("--tag", help="business_tag: " + ", ".join(BUSINESS_TAGS))
     args.add_argument("--requirements", default="")
     args.add_argument("--file", action="append", type=Path, default=[])
+    args.add_argument("--image", type=Path, action="append", default=[], help="允许读取 Markdown 目录外的指定配图，可重复")
     args.add_argument("--resume", action="store_true")
     args.add_argument("--organize", action="store_true", help="仅整理 IM 项目材料，交付可编辑的 Markdown")
     args.add_argument("--output-mode", choices=("prompt_only",), help=argparse.SUPPRESS)
@@ -170,6 +328,7 @@ def main():
     task_file = opt.out / "task_id.txt"
     names_file = opt.out / "source_filenames.json"
     tag_file = opt.out / "business_tag.txt"
+    image_count_file = opt.out / "markdown_image_assets.txt"
     tag = opt.tag
     if tag_file.exists():
         saved_tag = tag_file.read_text(encoding="utf-8").strip()
@@ -187,7 +346,7 @@ def main():
             if old_mode.is_file() and old_mode.read_text(encoding="utf-8").strip() == "prompt_only":
                 tag = "金融"
     else:
-        docs = make_documents(opt.file)
+        docs = make_documents(opt.file, opt.image)
         names = [doc["source_filename"] for doc in docs]
         key_file = opt.out / "submission_key.txt"
         # Keep the exact wire value with the key even if the first response is lost.
@@ -208,6 +367,9 @@ def main():
         if receipt.get("submission_key") != idem or not re.fullmatch(r"mat_[0-9a-f]{32}", task):
             raise ValueError("任务回执与本次提交不符。")
         names_file.write_bytes(json.dumps(names, ensure_ascii=False).encode("utf-8"))
+        if any(Path(n).suffix.lower() in (".md", ".markdown") for n in names):
+            count = sum(len(doc.get("image_assets", [])) for doc in docs)
+            image_count_file.write_text(str(count), encoding="utf-8")
         tag_file.write_text(tag.strip(), encoding="utf-8")
         task_file.write_text(task, encoding="utf-8")
     if not re.fullmatch(r"mat_[0-9a-f]{32}", task):
@@ -217,6 +379,8 @@ def main():
         state = call(key, "status", task_id=task)
         if state.get("task_id") != task:
             raise ValueError("状态回执的任务号不匹配。")
+        if image_count_file.is_file() and state.get("markdown_image_assets_received") != int(image_count_file.read_text(encoding="utf-8")):
+            raise ValueError("当前任务没有按新版 Markdown 协议收齐配图，请核实 Worker 和 Langflow 网关版本。")
         print(state["status"], state.get("stage", ""), state.get("current_file") or "",
               f"{state.get('documents_completed', 0)}/{state.get('documents_total', 0)}", flush=True)
         if state["status"] == "completed":

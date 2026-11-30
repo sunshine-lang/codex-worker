@@ -1,6 +1,8 @@
 # 项目材料预处理 Worker
 
-一次材料提交占用一个执行位。下游统一使用 `submit`，由 Worker 按业务标签分流。金融单直接从原始 Excel 提取一份项目 Prompt，交付的材料列表为空。IM 依据同版整理稿生成 Prompt，专利按定稿流程处理，其他标签沿用通用流程并交付逐文件 Markdown。任务状态保存在材料服务自己的 SQLite 中。[金融输入、返回字段与回填方式](../../README.md#金融-excel-只交付-prompt)
+一次材料提交占用一个执行位。下游统一使用 `submit`，由 Worker 按业务标签分流。金融单直接从原始 Excel 或 Markdown 提取一份项目 Prompt，交付的材料列表为空。IM 依据同版整理稿生成 Prompt，专利按定稿流程处理，其他标签沿用通用流程并交付逐文件 Markdown。任务状态保存在材料服务自己的 SQLite 中。[金融输入、返回字段与回填方式](../../README.md#金融-excel-只交付-prompt)
+
+支持 Markdown 配图的版本在就绪接口返回 `markdown_image_text: true`。随单路径配图由新版 Langflow 材料节点转发 `image_assets`。[输入约定与图片转写](../../README.md#markdown-图片转文字)
 
 ## 在现有 Windows Worker 服务器部署
 

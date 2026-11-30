@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import shutil
 from pathlib import Path
 
 from .common import JobError, Redactor, file_digest
@@ -200,7 +201,12 @@ class MaterialSession:
         self.update("transcribing", "正在将原件转为 " + entry["markdown_filename"], entry["source_filename"])
         if file_digest(source) != entry["sha256"]:
             raise JobError("INPUT_CHANGED", "原始文档与提交时不一致。")
-        transcribe(source, folder)
+        if entry.get("markdown_reading"):
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(entry["markdown_reading"], folder / "source.md")
+            (folder / "text-source.json").write_text('{"format":"markdown"}', encoding="utf-8")
+        else:
+            transcribe(source, folder)
         if self.finance:
             self.position_queries.extend(annotate_financial_rows(folder, entry["reference"], self.request["source_language"]))
         # Keep the lightweight reading view and the standalone deliverable separate (inline images can be large).

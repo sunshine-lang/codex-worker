@@ -29,7 +29,7 @@ def markdown_link(name):
     return f"[{ticks}{name}{ticks}]({quote(name, safe='')})"
 
 
-def resolve_references(prompt, docs):
+def resolve_references(prompt, docs, *, text_only=False):
     # GFM source positions let us edit only real links, never a similar string in a code example.
     try:
         rendered = subprocess.run([pandoc_executable(), "--sandbox", "-f", "gfm+sourcepos", "-t", "html5",
@@ -38,6 +38,9 @@ def resolve_references(prompt, docs):
     except (OSError, subprocess.SubprocessError) as exc:
         raise JobError("REFERENCE_CHECK_FAILED", "无法核对项目 Prompt 的材料链接。") from exc
     root = html.fragment_fromstring(rendered, create_parent="main")
+    if text_only or any(Path(d["source_filename"]).suffix.lower() in (".md", ".markdown") for d in docs):
+        if root.xpath(".//img | .//picture") or re.search(r"data:image/[^,\s]+;base64,", prompt, re.I):
+            raise ValueError("请用图号和已核实的文字说明，Prompt 中不能包含图片或图片编码。")
     names = {doc["markdown_filename"] for doc in docs}
     material_labels = names | {doc["source_filename"] for doc in docs}
     references = {f"material:{i}": doc for i, doc in enumerate(docs)}

@@ -3,6 +3,7 @@
 import json
 import re
 from hashlib import sha256
+from pathlib import Path
 
 from . import material_patent
 from .common import JobError, atomic_write, file_digest, write_json
@@ -68,8 +69,13 @@ class PatentEvidenceSession(MaterialSession):
         if file_digest(source) != entry["sha256"]:
             raise JobError("INPUT_CHANGED", "原件与提交清单的指纹不同。")
         self.update("transcribing", "正在读取专利原件", entry["source_filename"])
-        transcribe(source, folder, inline_delivery=False)
-        prepared = material_patent.prepare_source(source, folder)
+        from .material_markdown import SUFFIXES, prepare_markdown
+        if Path(entry["source_filename"]).suffix.lower() in SUFFIXES:
+            budget = MAX_DELIVERY - sum(s.get("image_bytes", 0) for s in self.sources)
+            prepared = prepare_markdown(source, entry, folder, budget)
+        else:
+            transcribe(source, folder, inline_delivery=False)
+            prepared = material_patent.prepare_source(source, folder)
         self.sources.append(prepared)
         self.notes.append([None] * len(prepared["views"]))
         self.prepared_count += 1

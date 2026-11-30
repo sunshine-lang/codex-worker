@@ -270,6 +270,8 @@ def view_image(view):
             encoded = base64.b64encode(view["path"].read_bytes()).decode("ascii")
             return f"data:{mime};base64,{encoded}"
         image = page.crop(view["box"]) if "box" in view else page.copy()
+        if image.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"):
+            image = image.convert("RGB")
         # Bound transport size without resizing source evidence saved on disk.
         image.thumbnail((2400, 2400))
         data = BytesIO()
@@ -311,6 +313,9 @@ def render_document(entry, source, notes):
     if len(notes) != len(source["views"]) or any(n is None for n in notes):
         raise ValueError("尚有图版或原页未核对。")
     title = Path(entry["source_filename"]).stem
+    if source.get("markdown"):
+        from .material_markdown import markdown_body
+        return markdown_body(source, notes)
     body = [f"# {title}", f"原件：{entry['source_filename']}"]
     if source["pages"]:
         body.append(
