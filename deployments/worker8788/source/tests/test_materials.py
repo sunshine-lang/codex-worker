@@ -237,6 +237,26 @@ def test_corrupt_file_is_a_failed_task(tmp_path, filename):
         assert client.get(f"{ROUTE}/{task}/result", headers=AUTH).status_code == 409
 
 
+@pytest.mark.parametrize(("tag", "pipeline"), [
+    ("patent", "patent-reading-prompt/1"), ("im", "im-reading-prompt/1"),
+    ("ict", None), ("life_science", None), ("finance", "finance-prompt-only/1"), ("game", None),
+    ("专利", "patent-reading-prompt/1"),
+])
+def test_material_business_tag_routing_and_replay(tmp_path, tag, pipeline):
+    (tmp_path / "staging").mkdir()
+    (tmp_path / "tasks").mkdir()
+    store = Store(tmp_path / "materials.sqlite")
+    try:
+        data = request(business_tag=tag)
+        job, repeated = accept(store, tmp_path, data, 10)
+        assert not repeated and job.get("material_pipeline") == pipeline
+        assert job["request"]["business_tag"] == tag
+        replay, repeated = accept(store, tmp_path, data, 10)
+        assert repeated and replay["job_id"] == job["job_id"]
+    finally:
+        store.close()
+
+
 def test_restart_recovers_published_and_marks_unfinished(tmp_path):
     (tmp_path / "staging").mkdir()
     (tmp_path / "tasks").mkdir()

@@ -42,7 +42,7 @@ def submit_files(*entries):
                 for name, data in entries
             ]
         ),
-        "business_tag": "专利",
+        "business_tag": "patent",
     }
 
 

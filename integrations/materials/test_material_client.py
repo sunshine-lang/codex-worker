@@ -70,6 +70,18 @@ def test_finance_delivery_with_source_files_and_zero_materials(tmp_path):
     assert not (tmp_path/"wrong").exists()
 
 
+def test_agreed_wire_tags_and_patent_delivery(tmp_path):
+    api = runpy.run_path(str(Path(__file__).with_name("material_client.py")))
+    labels = ["专利", "IM 智慧制造", "ICT", "生科", "金融", "游戏"]
+    agreed = ["patent", "im", "ict", "life_science", "finance", "game"]
+    assert [api["canonical_tag"](label) for label in labels] == agreed
+    assert [api["canonical_tag"](tag) for tag in agreed] == agreed
+    with pytest.raises(ValueError, match="专利定稿"):
+        save(tmp_path/"wrong", result(), [], business_tag="patent")
+    data = {**result(), "processing_mode": "patent-reading-prompt/1"}
+    save(tmp_path/"valid", data, [], business_tag="patent")
+
+
 def test_client_resumes_with_accepted_submit_tag(tmp_path, monkeypatch):
     main = runpy.run_path(str(Path(__file__).with_name("material_client.py")))["main"]
     out = tmp_path/"out"
@@ -80,7 +92,7 @@ def test_client_resumes_with_accepted_submit_tag(tmp_path, monkeypatch):
     def call(_key, op, **fields):
         calls.append(op)
         if op == "submit":
-            assert fields["business_tag"] == "金融" and "output_mode" not in fields
+            assert fields["business_tag"] == "finance" and "output_mode" not in fields
             return {"task_id": tid, "submission_key": fields["submission_key"]}
         assert fields == {"task_id": tid}
         if op == "status":
@@ -96,7 +108,7 @@ def test_client_resumes_with_accepted_submit_tag(tmp_path, monkeypatch):
                                            "--tag","金融","--file",str(workbook)])
     with pytest.raises(ConnectionError):
         main()
-    assert (out/"business_tag.txt").read_text() == "金融"
+    assert (out/"business_tag.txt").read_text() == "finance"
     assert json.loads((out/"source_filenames.json").read_bytes()) == [workbook.name]
     monkeypatch.setattr(sys, "argv", args+["--resume", "--tag", "专利"])
     with pytest.raises(ValueError, match="业务标签"):

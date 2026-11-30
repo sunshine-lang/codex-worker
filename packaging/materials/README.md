@@ -42,7 +42,7 @@ $privateConfig = 'C:\CodexWorkerData-AppServer-8790\private\credentials.local.js
 
 ## Markdown 材料文件名与升级验收
 
-专利新流程使用同一材料入口和端口。服务器在材料分支更新后，按照上方安装和启动步骤更新材料实例。请求 `GET /v1/ready` 应见 `patent_reading_prompt="patent-reading-prompt/1"`。Langflow 原有的 `submit/status/result` 即可调用。以 `business_tag="专利"` 提交参考原件，结果中的 `prompt_input.files[].sha256` 应逐项等于所取回材料 Markdown 的 UTF-8 字节指纹，`prompt_input.sha256` 应与状态中的 `reading_copy_sha256` 相同。
+专利新流程使用同一材料入口和端口。服务器在材料分支更新后，按照上方安装和启动步骤更新材料实例。请求 `GET /v1/ready` 应见 `patent_reading_prompt="patent-reading-prompt/1"`。Langflow 原有的 `submit/status/result` 即可调用。以 `business_tag="patent"` 提交参考原件，结果中的 `prompt_input.files[].sha256` 应逐项等于所取回材料 Markdown 的 UTF-8 字节指纹，`prompt_input.sha256` 应与状态中的 `reading_copy_sha256` 相同。
 
 更新材料分支、运行安装和启动命令后，通过带材料令牌的 `GET /v1/ready` 确认 `markdown_filenames` 为 `true`。新任务先转写全部附件，含图的独立 Markdown 也准备好后才启动模型。任一附件转换失败时，状态保留失败原件名。
 
@@ -59,7 +59,7 @@ $privateConfig = 'C:\CodexWorkerData-AppServer-8790\private\credentials.local.js
   "operation": "submit",
   "submission_key": "bc9f05dd-d73c-416c-8a7c-cdb024083ce4",
   "project_name": "设备手册",
-  "business_tag": "IM",
+  "business_tag": "im",
   "source_language": "en",
   "target_language": "zh-CN",
   "translation_requirements": "面向现场工程师",
@@ -75,7 +75,7 @@ Langflow 也可接收当前调用者已上传的文件，在附件对象里以 `
 |---|---|---|---|
 | 提交 | 上述 JSON | `POST /v1/material-tasks` | HTTP 202，取得 `task_id` 和 `submission_key`。同键同内容复用原任务，同键改内容返回 409。 |
 | 查询 | `{"operation":"status","task_id":"mat_…"}` | `GET /v1/material-tasks/{task_id}` | 排队、执行、完成或失败状态，同时返回阶段、当前文件、文档完成数、最近动作与更新时间。 |
-| 取回 | `{"operation":"result","task_id":"mat_…"}` | `GET /v1/material-tasks/{task_id}/result` | 按提交时的业务标签验收。金融只返回非空 `translation_prompt` 和 `documents_markdown: []`。IM、专利和生科按输入顺序返回材料，元素含 `source_filename`、`markdown_filename` 和 `markdown`。[完整的章节顺序及示例](../../README.md#快速试用) |
+| 取回 | `{"operation":"result","task_id":"mat_…"}` | `GET /v1/material-tasks/{task_id}/result` | 按提交时的业务标签验收。金融只返回非空 `translation_prompt` 和 `documents_markdown: []`。其余五类业务按输入顺序返回材料，元素含 `source_filename`、`markdown_filename` 和 `markdown`。[完整的章节顺序及示例](../../README.md#快速试用) |
 
 Worker 请求使用 `Authorization: Bearer <专用令牌>`。运行 Langflow 时要读取任务响应 JSON 的 `error.code`，Langflow 外层的 HTTP 200 只表示画布完成了本次调用。上传已接收但网络断开时，用相同提交键和同一组原件重试。已获得任务号则直接查询。提供了附件但解析失败时，状态中会给出失败文件和错误，结果接口不会当作空附件交付。
 
@@ -84,7 +84,7 @@ Worker 请求使用 `Authorization: Bearer <专用令牌>`。运行 Langflow 时
 调用脚本使用 Python 标准库。先在本地设置 `MATERIALS_FLOW_URL` 为完整的 Langflow 运行入口；`LANGFLOW_API_KEY` 未设置时，脚本会隐藏输入。附件路径换成实际项目原件路径。
 
 ~~~powershell
-python integrations/materials/call.py submit --project-name 西门子 --business-tag IM --source-language en --target-language zh-CN --requirements "设备手册" --document "EC通用准则.doc" --document "西门子指南.docx"
+python integrations/materials/call.py submit --project-name 西门子 --business-tag im --source-language en --target-language zh-CN --requirements "设备手册" --document "EC通用准则.doc" --document "西门子指南.docx"
 python integrations/materials/call.py status <返回的任务号>
 python integrations/materials/call.py result <返回的任务号> --output result.json --save-markdown
 ~~~

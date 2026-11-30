@@ -107,7 +107,7 @@ def accept(store, root, obj, capacity, organize=False):
         if not organize:
             if request["business_tag"].casefold() == "im":
                 record["material_pipeline"] = IM_PIPELINE
-            elif request["business_tag"] == "专利":
+            elif request["business_tag"].casefold() in ("patent", "专利"):
                 record["material_pipeline"] = PATENT_PIPELINE
             elif request["business_tag"].casefold() in FINANCE_TAGS:
                 record["material_pipeline"] = FINANCE_PIPELINE
@@ -269,7 +269,8 @@ def create_material_app(settings, agent=run_agent):
     async def ready(include_channels: bool = False):
         result = {"ready": True, "service": "materials", "execution_slots": slots,
                   "execution_slot_unit": "whole_submission", "document_types": DOCUMENT_TYPES,
-                  "format_detection": "content", "markdown_filenames": True, "organize_business_tags": ["IM"],
+                  "format_detection": "content", "markdown_filenames": True, "organize_business_tags": ["im", "IM"],
+                  "business_tags": ["patent", "im", "ict", "life_science", "finance", "game"],
                   "im_reading_prompt": IM_PIPELINE, "patent_reading_prompt": PATENT_PIPELINE,
                   "xlsx_cell_originals": True,
                   "finance_prompt_only": FINANCE_PIPELINE,

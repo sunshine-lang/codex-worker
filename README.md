@@ -2,7 +2,7 @@
 
 把原件和项目要求一并提交，即可取回供下游翻译使用的项目 Prompt。这个分支 `codex/materials-preprocess-worker` 提供独立的材料服务，Windows 部署端口为 **8787**。调用方可以直接请求 Worker，也可以使用仓库自带的 Langflow 流程。
 
-下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。金融从原始 Excel 直接生成一份 Prompt，返回空的 `documents_markdown`。IM 和专利依据各自的整理稿或复核定稿生成 Prompt，生科等标签走通用材料流程。这些模式随 Prompt 按附件顺序返回阅读稿。每笔提交取得一个任务号，零附件也可按文字要求生成 Prompt。
+下游统一用 `submit` 提交，Worker 按 `business_tag` 选择处理流程。金融从原始 Excel 直接生成一份 Prompt，返回空的 `documents_markdown`。IM 和专利依据各自的整理稿或复核定稿生成 Prompt，ICT、生科和游戏走通用材料流程。这些模式随 Prompt 按附件顺序返回阅读稿。每笔提交取得一个任务号，零附件也可按文字要求生成 Prompt。
 
 ## 快速试用
 
@@ -26,7 +26,7 @@ $key = [guid]::NewGuid().ToString()
 $body = @{
     submission_key = $key
     project_name = '设备面板操作手册'
-    business_tag = '设备操作手册'
+    business_tag = 'im'
     source_language = 'en'
     target_language = 'zh-CN'
     translation_requirements = '面向现场操作员，操作步骤使用祈使句。'
@@ -98,11 +98,22 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 | 字段 | 类型与要求 |
 | --- | --- |
 | `project_name` | 必填非空字符串。项目可以同名，每次独立提交由任务号区分。 |
-| `business_tag` | 必填非空字符串，例如 `IM` 或 `设备操作手册`。 |
+| `business_tag` | 必填字符串，发送值见下方业务标签表。 |
 | `source_language`、`target_language` | 两个必填非空字符串，例如 `en` 和 `zh-CN`。 |
 | `translation_requirements` | 可选字符串，默认 `""`。用于补充受众、文体、术语或范围要求。 |
 | `submission_key` | 可选 UUID。省略时由服务生成。需要网络重试时，应在首次提交前由调用方生成并保存。 |
 | `documents` | 可选数组，默认 `[]`。每项包含 `source_filename`（原文件名，可无扩展名）及 `content_base64`（文件原始字节的标准 Base64）。多个附件按期望的交付顺序排列。 |
+
+| 业务 | `business_tag` 发送值 |
+|---|---|
+| 专利 | `patent` |
+| IM 智慧制造 | `im` |
+| ICT | `ict` |
+| 生科 | `life_science` |
+| 金融 | `finance` |
+| 游戏 | `game` |
+
+`ict`、`life_science` 和 `game` 使用通用材料流程。专利提交的受理回执含 `material_pipeline="patent-reading-prompt/1"`，下游可据此核实专利分流。
 
 附件入口接受不同后缀或无后缀的非空文件。Worker 根据原件内容选择读取器，保留原文件名及输入顺序。每笔提交的全部附件按原始文件大小相加，最多 **256 MiB**。Word 内引用的外部图片应先嵌入原件。服务检查 DOCX 和 XLSX 解包大小（256 MiB）和条目数（12,000），交付内容预算为 96 MiB，内嵌图片也计入。解析某份附件失败会使该笔任务失败，可通过状态接口定位文件。
 
@@ -118,19 +129,19 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 ### 金融 Excel 只交付 Prompt
 
-新金融单通过普通 `submit` 提交，将 `business_tag` 填为 `金融` 或 `finance`，在 `documents` 中按顺序放入原始 Excel。表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹。无论提交几份 Excel，结果均只有以下两个字段。
+新金融单通过普通 `submit` 提交，将 `business_tag` 填为 `finance`，在 `documents` 中按顺序放入原始 Excel。表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹。无论提交几份 Excel，结果均只有以下两个字段。
 
 ```json
 {"translation_prompt": "本单完整的翻译 Prompt 正文", "documents_markdown": []}
 ```
 
-下游在提交时保存业务标签和原件清单。金融单验收非空的 Prompt 和空的材料数组。IM、专利和生科的普通提交按原件数量、名称和顺序验收阅读稿。`material_client.py` 会在同一任务目录保存 `business_tag.txt`，`--resume` 自动读取。旧客户端目录若缺少标签，可在续查时用 `--tag` 指定原提交标签。历史任务仍可凭原任务号读取当时的交付。
+下游在提交时保存业务标签和原件清单。金融单验收非空的 Prompt 和空的材料数组。其余五类业务的普通提交按原件数量、名称和顺序验收阅读稿。`material_client.py` 会在同一任务目录保存 `business_tag.txt`，`--resume` 自动读取。旧客户端目录若缺少标签，可在续查时用 `--tag` 指定原提交标签。历史任务仍可凭原任务号读取当时的交付。
 
 Prompt 说明每个来源代号对应的文件、工作表和列。例如 `F1S1!A15` 指第一个文件的第一个工作表 A15。金额、费率、期限及限定条件随产品和原格列明。止损和杠杆示例中的仓位金额若缺少计算口径，写入 Prompt 的待确认项，译文保留原值与中性表述。
 
 建单端以同一组有序原件调用 `integrations/materials/finance_order.py prepare`，保存 `order.json` 和 `mapping.json`。8789 接收订单、该 Prompt 和空的 `reference_files`。取回真实结果后调用 `refill`，按版本、原格和文字区间写入新的工作簿副本。两个子命令的参数见 `--help`，需安装本分支 Worker 的 materials 依赖并使 `deployments/worker8788/source/src` 在 Python 导入路径内。
 
-线上实例尚未提供原件直传能力时，`prepare --requirements-file 项目要求.txt` 会同时从这些 Excel 输出 `8787-requirements.txt`。用 `integrations/materials/call.py submit` 指定相同的项目、标签和语向，以及 `--requirements-file 8787-requirements.txt`，附件数为零。此入口把结构化原行作为文字入参提交给 8787。分步调用 `call.py result` 时可传原提交的 `--business-tag 金融`，检验 Prompt 和空材料数组。
+线上实例尚未提供原件直传能力时，`prepare --requirements-file 项目要求.txt` 会同时从这些 Excel 输出 `8787-requirements.txt`。用 `integrations/materials/call.py submit` 指定相同的项目、标签和语向，以及 `--requirements-file 8787-requirements.txt`，附件数为零。此入口把结构化原行作为文字入参提交给 8787。分步调用 `call.py result` 时可传原提交的 `--business-tag finance`，检验 Prompt 和空材料数组。
 
 ### 进度、重试与错误
 
@@ -145,7 +156,7 @@ Prompt 说明每个来源代号对应的文件、工作表和列。例如 `F1S1!
 
 ### 专利业务：先定稿，再生成 Prompt
 
-新建专利任务沿用 `operation="submit"` 和 `business_tag="专利"`。直连 8787 仍使用 `POST /v1/material-tasks`。如果待译 CSV 只用于后续翻译，提交客户指南和参考 PDF 即可。机器上的 `GET /v1/ready` 返回 `patent_reading_prompt: "patent-reading-prompt/1"` 时，该 Worker 已支持此路径。
+新建专利任务沿用 `operation="submit"` 和 `business_tag="patent"`。直连 8787 仍使用 `POST /v1/material-tasks`。如果待译 CSV 只用于后续翻译，提交客户指南和参考 PDF 即可。机器上的 `GET /v1/ready` 返回 `patent_reading_prompt: "patent-reading-prompt/1"` 时，该 Worker 已支持此路径。
 
 Worker 先转写原件。Word 的删除／插入、截图的修改前后、PDF 的例句分行、可识别的着重文字和图版按原件位置记录。读图会话按编号逐处写入文字，独立复核会话重新打开原图，可保留或修正每条记录。清晰部分与无法判读的部分要分开写；原件自身不一致时保留双方原话。文本已经完整、没有图版的材料可以直接排版。
 
@@ -155,7 +166,7 @@ Worker 先转写原件。Word 的删除／插入、截图的修改前后、PDF �
 
 ### IM 材料自动整理并生成 Prompt
 
-提交 `operation="submit"`、`business_tag="IM"` 即可，直连入口为 `POST /v1/material-tasks`。Worker 将段落和表格整理成可编辑的 Markdown，在原图位置放入核对后的图号和文字说明，辨认有歧义的内容标为“待确认”。整理完成后自动生成 Prompt；生成会话逐份阅读这版整理稿，发布前逐文件核对 SHA-256。查询和取件沿用同一任务号的 `status` 与 `result`。
+提交 `operation="submit"`、`business_tag="im"` 即可，直连入口为 `POST /v1/material-tasks`。Worker 将段落和表格整理成可编辑的 Markdown，在原图位置放入核对后的图号和文字说明，辨认有歧义的内容标为“待确认”。整理完成后自动生成 Prompt；生成会话逐份阅读这版整理稿，发布前逐文件核对 SHA-256。查询和取件沿用同一任务号的 `status` 与 `result`。
 
 结果包含 `translation_prompt` 和 `documents_markdown`，按每项的 `markdown_filename` 保存即可打开 Prompt 中的链接。维护方可用 `GET /v1/ready` 的 `im_reading_prompt: "im-reading-prompt/1"` 确认此流程已部署。旧版仅整理调用 `organize` 继续返回原约定的整理稿。
 
@@ -172,7 +183,7 @@ Worker 先转写原件。Word 的删除／插入、截图的修改前后、PDF �
 ```powershell
 $env:MATERIALS_FLOW_URL = 'https://<Langflow 主机>/api/v1/run/<flow_id>'
 $key = [guid]::NewGuid().ToString()
-python integrations/materials/call.py submit --submission-key $key --project-name '设备面板操作手册' --business-tag IM --source-language en --target-language zh-CN --requirements '面向现场操作员' --document '.\客户指南.docx'
+python integrations/materials/call.py submit --submission-key $key --project-name '设备面板操作手册' --business-tag im --source-language en --target-language zh-CN --requirements '面向现场操作员' --document '.\客户指南.docx'
 $id = Read-Host '上一步返回的 task_id'
 python integrations/materials/call.py status $id
 # 查询到 completed 后取回

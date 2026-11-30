@@ -19,6 +19,15 @@ FLOW_URL = ""  # The Feishu quickstart supplies its approved test endpoint here.
 OUTPUT_NODE = "ChatOutput-Materials"
 KEY_FILE = Path(__file__).resolve().with_name("langflow_api_key.txt")
 MAX_BYTES = 256 * 1024 * 1024  # 一笔提交中所有原件在 Base64 编码前的字节总数。
+BUSINESS_TAGS = ("patent", "im", "ict", "life_science", "finance", "game")
+TAG_ALIASES = {"专利": "patent", "im 智慧制造": "im", "智慧制造": "im",
+               "生科": "life_science", "金融": "finance", "游戏": "game"}
+
+
+def canonical_tag(value):
+    raw = (value or "").strip()
+    key = raw.casefold()
+    return key if key in BUSINESS_TAGS else TAG_ALIASES.get(key, raw)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -86,13 +95,15 @@ def make_documents(paths):
 
 
 def check_result(result, names=None, business_tag=None):
-    finance = (business_tag or "").strip().casefold() in ("金融", "finance")
+    finance = canonical_tag(business_tag) == "finance"
     organized = not finance and result.get("processing_mode") == "organize"
     prompt, docs = result.get("translation_prompt"), result.get("documents_markdown")
     if not isinstance(docs, list) or (not organized and (not isinstance(prompt, str) or not prompt.strip())):
         raise ValueError("结果缺少项目 Prompt 或附件 Markdown 列表。")
     if finance and docs:
         raise ValueError("金融单只交付项目 Prompt，documents_markdown 应为空数组。")
+    if (business_tag or "").strip().casefold() == "patent" and result.get("processing_mode") != "patent-reading-prompt/1":
+        raise ValueError("该任务未返回专利定稿，请核对 8787 是否已支持 patent 发送值。")
     if not all(isinstance(doc, dict) for doc in docs):
         raise ValueError("材料列表中有无效条目。")
     if not finance and names is not None and [doc.get("source_filename") for doc in docs] != names:
@@ -141,8 +152,9 @@ def save_result(out, result, names=None, json_name="result.json", business_tag=N
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--out", type=Path, required=True)
-    for name in ("project", "tag", "source", "target"):
+    for name in ("project", "source", "target"):
         args.add_argument("--" + name)
+    args.add_argument("--tag", help="business_tag: " + ", ".join(BUSINESS_TAGS))
     args.add_argument("--requirements", default="")
     args.add_argument("--file", action="append", type=Path, default=[])
     args.add_argument("--resume", action="store_true")
@@ -159,17 +171,17 @@ def main():
     names_file = opt.out / "source_filenames.json"
     tag_file = opt.out / "business_tag.txt"
     tag = opt.tag
+    if tag_file.exists():
+        saved_tag = tag_file.read_text(encoding="utf-8").strip()
+        if tag and canonical_tag(tag) != canonical_tag(saved_tag):
+            raise ValueError("业务标签与本单提交时保存的标签不同。")
+        tag = saved_tag
     if opt.resume:
         if not task_file.exists():
             raise ValueError("此目录尚无任务号，请用相同目录、原参数和原附件重发首次命令。")
         task = task_file.read_text(encoding="utf-8").strip()
         names = json.loads(names_file.read_text(encoding="utf-8")) if names_file.exists() else None
-        if tag_file.exists():
-            saved_tag = tag_file.read_text(encoding="utf-8").strip()
-            if tag and tag.strip().casefold() != saved_tag.casefold():
-                raise ValueError("续查的业务标签与本单提交时保存的标签不同。")
-            tag = saved_tag
-        elif not tag:
+        if not tag:
             # Older financial callers recorded their submit intent in output_mode.txt.
             old_mode = opt.out / "output_mode.txt"
             if old_mode.is_file() and old_mode.read_text(encoding="utf-8").strip() == "prompt_only":
@@ -178,6 +190,10 @@ def main():
         docs = make_documents(opt.file)
         names = [doc["source_filename"] for doc in docs]
         key_file = opt.out / "submission_key.txt"
+        # Keep the exact wire value with the key even if the first response is lost.
+        if not key_file.exists() and not tag_file.exists():
+            tag = canonical_tag(tag)
+            tag_file.write_text(tag, encoding="utf-8")
         try:
             with key_file.open("x", encoding="utf-8") as stream:
                 stream.write(str(uuid.uuid4()))
@@ -185,7 +201,7 @@ def main():
             pass
         idem = str(uuid.UUID(key_file.read_text(encoding="utf-8").strip()))
         options = {"output_mode": opt.output_mode} if opt.output_mode else {}
-        receipt = call(key, "organize" if opt.organize else "submit", project_name=opt.project, business_tag=opt.tag,
+        receipt = call(key, "organize" if opt.organize else "submit", project_name=opt.project, business_tag=tag,
                        source_language=opt.source, target_language=opt.target, translation_requirements=opt.requirements,
                        documents=docs, submission_key=idem, **options)
         task = receipt.get("task_id", "")
