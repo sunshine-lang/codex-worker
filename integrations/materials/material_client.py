@@ -85,18 +85,25 @@ def make_documents(paths):
     return documents
 
 
-def save_result(out, result, names=None, json_name="result.json", expected_mode=None):
-    organized = result.get("processing_mode") == "organize"
-    prompt_only = result.get("processing_mode") == "prompt_only"
+def check_result(result, names=None, business_tag=None):
+    finance = (business_tag or "").strip().casefold() in ("金融", "finance")
+    organized = not finance and result.get("processing_mode") == "organize"
     prompt, docs = result.get("translation_prompt"), result.get("documents_markdown")
     if not isinstance(docs, list) or (not organized and (not isinstance(prompt, str) or not prompt.strip())):
         raise ValueError("结果缺少项目 Prompt 或附件 Markdown 列表。")
-    if (prompt_only and (docs or expected_mode == "documents")) or (expected_mode == "prompt_only" and not prompt_only):
-        raise ValueError("结果不符合只交付 Prompt 的约定，请核对 8787 版本和本单模式。")
-    if not json_name or re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', json_name) or json_name in (".",".."):
-        raise ValueError("JSON 输出名须为当前目录下的单个文件名。")
+    if finance and docs:
+        raise ValueError("金融单只交付项目 Prompt，documents_markdown 应为空数组。")
     if not all(isinstance(doc, dict) for doc in docs):
         raise ValueError("材料列表中有无效条目。")
+    if not finance and names is not None and [doc.get("source_filename") for doc in docs] != names:
+        raise ValueError("返回附件与提交清单的文件名或顺序不同。")
+    return prompt, docs, organized
+
+
+def save_result(out, result, names=None, json_name="result.json", business_tag=None):
+    prompt, docs, organized = check_result(result, names, business_tag)
+    if not json_name or re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', json_name) or json_name in (".",".."):
+        raise ValueError("JSON 输出名须为当前目录下的单个文件名。")
     outputs = {} if organized else {"翻译Prompt.md": prompt}
     used = {unicodedata.normalize("NFC", n).casefold() for n in (json_name, "翻译Prompt.md")}
     if len(used) != 2:
@@ -117,8 +124,6 @@ def save_result(out, result, names=None, json_name="result.json", expected_mode=
             raise ValueError(f"返回的 Markdown 文件名重复或与输出文件冲突：{filename}")
         used.add(normalized)
         outputs[filename] = body
-    if names is not None and not prompt_only and [doc["source_filename"] for doc in docs] != names:
-        raise ValueError("返回附件与提交清单的文件名或顺序不同。")
     outputs[json_name] = json.dumps(result, ensure_ascii=False, indent=2)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -142,7 +147,7 @@ def main():
     args.add_argument("--file", action="append", type=Path, default=[])
     args.add_argument("--resume", action="store_true")
     args.add_argument("--organize", action="store_true", help="仅整理 IM 项目材料，交付可编辑的 Markdown")
-    args.add_argument("--output-mode", choices=("prompt_only", "documents"), help="金融项目默认只生成 Prompt")
+    args.add_argument("--output-mode", choices=("prompt_only",), help=argparse.SUPPRESS)
     opt = args.parse_args()
     if not opt.resume and not all((opt.project, opt.tag, opt.source, opt.target)):
         args.error("首次提交需提供 --project、--tag、--source 和 --target。")
@@ -152,25 +157,30 @@ def main():
     opt.out.mkdir(parents=True, exist_ok=True)
     task_file = opt.out / "task_id.txt"
     names_file = opt.out / "source_filenames.json"
-    mode_file = opt.out / "output_mode.txt"
-    mode = opt.output_mode
+    tag_file = opt.out / "business_tag.txt"
+    tag = opt.tag
     if opt.resume:
         if not task_file.exists():
             raise ValueError("此目录尚无任务号，请用相同目录、原参数和原附件重发首次命令。")
         task = task_file.read_text(encoding="utf-8").strip()
         names = json.loads(names_file.read_text(encoding="utf-8")) if names_file.exists() else None
-        if mode_file.exists():
-            mode = mode_file.read_text(encoding="utf-8").strip()
+        if tag_file.exists():
+            saved_tag = tag_file.read_text(encoding="utf-8").strip()
+            if tag and tag.strip().casefold() != saved_tag.casefold():
+                raise ValueError("续查的业务标签与本单提交时保存的标签不同。")
+            tag = saved_tag
+        elif not tag:
+            # Older financial callers recorded their submit intent in output_mode.txt.
+            old_mode = opt.out / "output_mode.txt"
+            if old_mode.is_file() and old_mode.read_text(encoding="utf-8").strip() == "prompt_only":
+                tag = "金融"
     else:
         docs = make_documents(opt.file)
         names = [doc["source_filename"] for doc in docs]
         key_file = opt.out / "submission_key.txt"
-        finance_default = opt.tag.strip().casefold() in ("金融", "finance") and not opt.organize
         try:
             with key_file.open("x", encoding="utf-8") as stream:
                 stream.write(str(uuid.uuid4()))
-            if finance_default and mode is None:
-                mode_file.write_text("prompt_only", encoding="utf-8")
         except FileExistsError:
             pass
         idem = str(uuid.UUID(key_file.read_text(encoding="utf-8").strip()))
@@ -181,13 +191,8 @@ def main():
         task = receipt.get("task_id", "")
         if receipt.get("submission_key") != idem or not re.fullmatch(r"mat_[0-9a-f]{32}", task):
             raise ValueError("任务回执与本次提交不符。")
-        if not mode and receipt.get("material_pipeline") == "finance-prompt-only/1":
-            mode = "prompt_only"
-        if not mode and mode_file.exists():
-            mode = mode_file.read_text(encoding="utf-8").strip()
         names_file.write_bytes(json.dumps(names, ensure_ascii=False).encode("utf-8"))
-        if mode:
-            mode_file.write_text(mode, encoding="utf-8")
+        tag_file.write_text(tag.strip(), encoding="utf-8")
         task_file.write_text(task, encoding="utf-8")
     if not re.fullmatch(r"mat_[0-9a-f]{32}", task):
         raise ValueError("任务号格式无效。")
@@ -203,7 +208,9 @@ def main():
         if state["status"] not in ("queued", "running"):
             raise RuntimeError(f"任务已终止：{state['status']}。请保留任务号。")
         time.sleep(5)
-    save_result(opt.out, call(key, "result", task_id=task), names, expected_mode=mode)
+    save_result(opt.out, call(key, "result", task_id=task), names, business_tag=tag)
+    if opt.resume and tag and not tag_file.exists():
+        tag_file.write_text(tag.strip(), encoding="utf-8")
 
 
 if __name__ == "__main__":

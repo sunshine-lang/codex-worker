@@ -46,11 +46,13 @@ def test_finance_submit_reads_raw_rows_and_returns_only_prompt(tmp_path):
         tid = receipt["task_id"]
         assert wait(client, tid, "completed")["documents_completed"] == 1
         result = client.get(f"{ROUTE}/{tid}/result", headers=AUTH).json()
-        assert result["processing_mode"] == "prompt_only" and result["documents_markdown"] == []
+        assert set(result) == {"translation_prompt", "documents_markdown"} and result["documents_markdown"] == []
         assert any(all(s in line for s in ("待确认", "75 USDC", "F1S1!A2", "F1S1!A3"))
                    for line in result["translation_prompt"].splitlines())
         assert client.post(ROUTE, headers=AUTH, json=data).json()["task_id"] == tid
         assert client.post(ROUTE, headers=AUTH, json={**data, "output_mode": "documents"}).status_code == 409
+        new_request = request([doc], business_tag="finance")
+        assert client.post(ROUTE, headers=AUTH, json={**new_request, "output_mode": "documents"}).status_code == 422
 
 
 @pytest.mark.parametrize("basis, expected", [

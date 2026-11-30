@@ -55,7 +55,7 @@ def accept(store, root, obj, capacity, organize=False):
     if "output_mode" in obj:
         mode = obj["output_mode"]
         if organize or request["business_tag"].casefold() not in FINANCE_TAGS or mode not in ("prompt_only", "documents"):
-            raise JobError("INVALID_INPUT", "金融 submit 的 output_mode 支持 prompt_only 或 documents。")
+            raise JobError("INVALID_INPUT", "请用业务标签提交金融单。")
         request["output_mode"] = mode
     if organize:
         if request["business_tag"].casefold() != "im":
@@ -67,6 +67,9 @@ def accept(store, root, obj, capacity, organize=False):
         key = str(uuid.UUID(str(obj["submission_key"]))) if "submission_key" in obj else str(uuid.uuid4())
     except ValueError as exc:
         raise JobError("INVALID_INPUT", "submission_key 需要是 UUID。") from exc
+    # Allow a byte-identical replay of an already accepted legacy documents request.
+    if request.get("output_mode") == "documents" and store.by_key(key) is None:
+        raise JobError("INVALID_INPUT", "金融新单只交付 Prompt，请省略 output_mode。")
     docs = obj.get("documents", [])
     if not isinstance(docs, list):
         raise JobError("INVALID_INPUT", "documents 需要是附件数组。")
@@ -106,7 +109,7 @@ def accept(store, root, obj, capacity, organize=False):
                 record["material_pipeline"] = IM_PIPELINE
             elif request["business_tag"] == "专利":
                 record["material_pipeline"] = PATENT_PIPELINE
-            elif request["business_tag"].casefold() in FINANCE_TAGS and request.get("output_mode") != "documents":
+            elif request["business_tag"].casefold() in FINANCE_TAGS:
                 record["material_pipeline"] = FINANCE_PIPELINE
         return store.accept(record, stage, root / "tasks" / task, capacity)
 

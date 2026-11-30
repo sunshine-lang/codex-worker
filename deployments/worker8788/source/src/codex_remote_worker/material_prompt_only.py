@@ -96,4 +96,4 @@ async def run_finance_task(settings, folder, job, touch, agent):
     if len(prompt.encode()) > MAX_DELIVERY:
         raise JobError("LIMIT_EXCEEDED", "项目 Prompt 超过交付限额。")
     await run_material_io(write_json, folder / "result.json",
-                          {"processing_mode": "prompt_only", "translation_prompt": prompt, "documents_markdown": []})
+                          {"translation_prompt": prompt, "documents_markdown": []})

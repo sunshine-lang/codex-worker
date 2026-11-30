@@ -67,7 +67,7 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 历史已完成任务保留原结果与旧 Prompt。新版 Python 示例在历史结果缺少 `markdown_filename` 时沿用旧编号命名。若调用方严格校验字段，请允许新的附件字段；输入及最外层的两个结果字段沿用原约定。
 
-以下是缩短的结果示例。`translation_prompt` 是可直接保存为 Markdown 的字符串，按原 Prompt 的六个业务一级标题组织。本次输入若明确给出下游翻译契约，可在最前面增加「上游契约与模型任务字段」。零附件时仍保留外部指南一节，说明本次依据的业务标签、语向和文字要求。`documents_markdown` 按附件顺序交付；IM 返回带原图说明的整理稿，零附件时返回 `[]`。
+以下是缩短的结果示例。`translation_prompt` 是可直接保存为 Markdown 的字符串，按原 Prompt 的六个业务一级标题组织。本次输入若明确给出下游翻译契约，可在最前面增加「上游契约与模型任务字段」。零附件时仍保留外部指南一节，说明本次依据的业务标签、语向和文字要求。金融和零附件提交的 `documents_markdown` 都为空数组。其他业务有附件时，阅读稿按提交顺序排列，IM 的整理稿还包含原图说明。
 
 ```json
 {
@@ -118,13 +118,19 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 ### 金融 Excel 只交付 Prompt
 
-`business_tag="金融"` 或 `"finance"` 的新 `submit` 默认使用 `prompt_only`。支持原件直传的服务在 `GET /v1/ready` 返回 `finance_prompt_only="finance-prompt-only/1"`。将同一订单的原始 Excel 一次提交，表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹，结果为 `processing_mode="prompt_only"`、一份 `translation_prompt` 和 `documents_markdown=[]`。需要逐份阅读稿的金融订单可显式传 `output_mode="documents"`。
+新金融单通过普通 `submit` 提交，将 `business_tag` 填为 `金融` 或 `finance`，在 `documents` 中按顺序放入原始 Excel。表头须能唯一确定源语和目标语列。服务读取原格、HTML 和原件指纹。无论提交几份 Excel，结果均只有以下两个字段。
+
+```json
+{"translation_prompt": "本单完整的翻译 Prompt 正文", "documents_markdown": []}
+```
+
+下游在提交时保存业务标签和原件清单。金融单验收非空的 Prompt 和空的材料数组。IM、专利和生科的普通提交按原件数量、名称和顺序验收阅读稿。`material_client.py` 会在同一任务目录保存 `business_tag.txt`，`--resume` 自动读取。旧客户端目录若缺少标签，可在续查时用 `--tag` 指定原提交标签。历史任务仍可凭原任务号读取当时的交付。
 
 Prompt 说明每个来源代号对应的文件、工作表和列。例如 `F1S1!A15` 指第一个文件的第一个工作表 A15。金额、费率、期限及限定条件随产品和原格列明。止损和杠杆示例中的仓位金额若缺少计算口径，写入 Prompt 的待确认项，译文保留原值与中性表述。
 
 建单端以同一组有序原件调用 `integrations/materials/finance_order.py prepare`，保存 `order.json` 和 `mapping.json`。8789 接收订单、该 Prompt 和空的 `reference_files`。取回真实结果后调用 `refill`，按版本、原格和文字区间写入新的工作簿副本。两个子命令的参数见 `--help`，需安装本分支 Worker 的 materials 依赖并使 `deployments/worker8788/source/src` 在 Python 导入路径内。
 
-线上实例尚未提供原件直传能力时，`prepare --requirements-file 项目要求.txt` 会同时从这些 Excel 输出 `8787-requirements.txt`。用 `integrations/materials/call.py submit` 指定相同的项目、标签和语向，以及 `--output-mode prompt_only --requirements-file 8787-requirements.txt`，附件数为零。收到结果后核对材料数组为空及 Prompt 的原格引用。此入口把结构化原行作为文字入参提交给 8787。
+线上实例尚未提供原件直传能力时，`prepare --requirements-file 项目要求.txt` 会同时从这些 Excel 输出 `8787-requirements.txt`。用 `integrations/materials/call.py submit` 指定相同的项目、标签和语向，以及 `--requirements-file 8787-requirements.txt`，附件数为零。此入口把结构化原行作为文字入参提交给 8787。分步调用 `call.py result` 时可传原提交的 `--business-tag 金融`，检验 Prompt 和空材料数组。
 
 ### 进度、重试与错误
 

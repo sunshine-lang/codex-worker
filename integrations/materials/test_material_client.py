@@ -54,16 +54,74 @@ def test_partially_upgraded_item_is_reported(tmp_path):
 
 
 def test_finance_delivery_with_source_files_and_zero_materials(tmp_path):
-    data = {**result(), "processing_mode": "prompt_only"}
+    data = result()
     names = ["terms.xlsx", "rates.xlsx"]
-    save(tmp_path, data, names, expected_mode="prompt_only")
+    save(tmp_path, data, names, business_tag="  Finance ")
     assert [p.name for p in tmp_path.glob("*.md")] == ["翻译Prompt.md"]
-    attempts = [(result(), None), (result(), "prompt_only"), (data, "documents"),
-                ({**data, "documents_markdown": [{"source_filename": "terms.xlsx", "markdown": "旧阅读稿"}]}, "prompt_only")]
-    for reply, mode in attempts:
+    assert json.loads((tmp_path/"result.json").read_bytes()) == data
+    with_docs = result(*[{"source_filename": n, "markdown": n} for n in names])
+    attempts = [(data, "IM"), (data, "专利"), (data, "生科"), (with_docs, "金融"),
+                ({**data, "processing_mode": "prompt_only"}, "生科"),
+                ({"processing_mode": "organize", "documents_markdown": []}, "金融"),
+                ({**data, "translation_prompt": "  "}, "金融")]
+    for reply, tag in attempts:
         with pytest.raises(ValueError):
-            save(tmp_path/"wrong", reply, names, expected_mode=mode)
+            save(tmp_path/"wrong", reply, names, business_tag=tag)
     assert not (tmp_path/"wrong").exists()
+
+
+def test_client_resumes_with_accepted_submit_tag(tmp_path, monkeypatch):
+    main = runpy.run_path(str(Path(__file__).with_name("material_client.py")))["main"]
+    out = tmp_path/"out"
+    workbook = tmp_path/"one.xlsx"
+    workbook.write_bytes(b"source")
+    tid = "mat_"+"1"*32
+    calls = []
+    def call(_key, op, **fields):
+        calls.append(op)
+        if op == "submit":
+            assert fields["business_tag"] == "金融" and "output_mode" not in fields
+            return {"task_id": tid, "submission_key": fields["submission_key"]}
+        assert fields == {"task_id": tid}
+        if op == "status":
+            return {"task_id": tid, "status": "completed"}
+        if calls.count("result") == 1:
+            raise ConnectionError("network interrupted after acceptance")
+        return result()
+
+    monkeypatch.setitem(main.__globals__, "call", call)
+    monkeypatch.setitem(main.__globals__, "read_key", lambda: "fixture")
+    args = ["client", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", args+["--project","p","--source","en","--target","zh",
+                                           "--tag","金融","--file",str(workbook)])
+    with pytest.raises(ConnectionError):
+        main()
+    assert (out/"business_tag.txt").read_text() == "金融"
+    assert json.loads((out/"source_filenames.json").read_bytes()) == [workbook.name]
+    monkeypatch.setattr(sys, "argv", args+["--resume", "--tag", "专利"])
+    with pytest.raises(ValueError, match="业务标签"):
+        main()
+    monkeypatch.setattr(sys, "argv", args+["--resume"])
+    main()
+    assert calls == ["submit", "status", "result", "status", "result"]
+    assert json.loads((out/"result.json").read_bytes()) == result()
+
+
+def test_resume_legacy_directory_uses_saved_submission_intent(tmp_path, monkeypatch):
+    main = runpy.run_path(str(Path(__file__).with_name("material_client.py")))["main"]
+    tid = "mat_"+"2"*32
+    (tmp_path/"task_id.txt").write_text(tid)
+    (tmp_path/"source_filenames.json").write_text('["terms.xlsx"]')
+    monkeypatch.setitem(main.__globals__, "read_key", lambda: "fixture")
+    monkeypatch.setitem(main.__globals__, "call", lambda _key, op, **fields:
+                        {"task_id": tid, "status": "completed"} if op == "status" else result())
+    monkeypatch.setattr(sys, "argv", ["client", "--out", str(tmp_path), "--resume"])
+    with pytest.raises(ValueError, match="提交清单"):
+        main()
+    (tmp_path/"output_mode.txt").write_text("prompt_only")
+    main()
+    assert (tmp_path/"business_tag.txt").read_text() == "金融"
+    assert json.loads((tmp_path/"result.json").read_bytes()) == result()
 
 
 @pytest.mark.parametrize("export_files", [False, True])

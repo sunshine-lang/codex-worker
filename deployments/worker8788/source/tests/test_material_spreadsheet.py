@@ -14,7 +14,8 @@ from PIL import Image
 from codex_remote_worker.common import JobError
 from codex_remote_worker.material_documents import page_preview, standalone_markdown, transcribe
 from codex_remote_worker.material_html import html_text_spans, refill_html
-from codex_remote_worker.material_service import create_material_app
+from codex_remote_worker.material_service import accept, create_material_app
+from codex_remote_worker.store import Store
 from test_materials import AUTH, ROUTE, example_prompt, request, require_pandoc, settings, wait, word
 
 
@@ -157,11 +158,21 @@ def test_localization_html_and_financial_amounts_via_submit(tmp_path, tag, expec
         seen.append(json.loads(page[0]["text"])["markdown"])
         return example_prompt("[材料](material:0) 源行和可见文案。")
 
+    data = request([attachment], business_tag=tag)
+    if expected_query:
+        # A queued financial job accepted before tag routing keeps its original reading-copy contract.
+        (tmp_path / "tasks").mkdir()
+        (tmp_path / "staging").mkdir()
+        store = Store(tmp_path / "materials.sqlite")
+        try:
+            legacy, _ = accept(store, tmp_path, data, 10)
+            del legacy["material_pipeline"]
+            with store.transaction():
+                store._save(legacy)
+        finally:
+            store.close()
     with TestClient(create_material_app(settings(tmp_path), agent)) as client:
         assert client.get("/v1/ready", headers=AUTH).json()["xlsx_cell_originals"] is True
-        data = request([attachment], business_tag=tag)
-        if expected_query:
-            data["output_mode"] = "documents"
         task = client.post(ROUTE, headers=AUTH, json=data).json()["task_id"]
         wait(client, task, "completed")
         result = client.get(f"{ROUTE}/{task}/result", headers=AUTH).json()

@@ -29,11 +29,12 @@ def main():
     text.add_argument("--requirements-file", type=Path, help="从 UTF-8 文件读取完整文字要求")
     submit.add_argument("--document", type=Path, action="append", default=[])
     submit.add_argument("--submission-key", type=uuid.UUID)
-    submit.add_argument("--output-mode", choices=("prompt_only", "documents"))
+    submit.add_argument("--output-mode", choices=("prompt_only", "documents"), help=argparse.SUPPRESS)
     sub.add_parser("status").add_argument("task_id")
     result = sub.add_parser("result")
     result.add_argument("task_id")
     result.add_argument("--output", type=Path, required=True)
+    result.add_argument("--business-tag", help="原提交的业务标签，用于校验本次下载")
     result.add_argument("--save-markdown", action="store_true", help="在输出 JSON 的同目录按返回文件名保存 Prompt 和附件 Markdown")
     args = parser.parse_args()
     if not args.flow_url:
@@ -68,16 +69,19 @@ def main():
         raise SystemExit("Langflow 未返回材料节点结果。")
     value = values[0]
     if args.operation == "result" and "error" not in value:
-        if (not isinstance(value.get("documents_markdown"), list) or
-                (value.get("processing_mode") != "organize" and not isinstance(value.get("translation_prompt"), str))):
-            raise SystemExit("结果缺少 Prompt 或 Markdown 列表。")
-        if args.save_markdown:
+        if args.save_markdown or args.business_tag:
             if __package__:
-                from .material_client import save_result
+                from .material_client import check_result, save_result
             else:
-                from material_client import save_result
-            save_result(args.output.parent, value, json_name=args.output.name)
+                from material_client import check_result, save_result
+        if args.save_markdown:
+            save_result(args.output.parent, value, json_name=args.output.name, business_tag=args.business_tag)
         else:
+            if args.business_tag:
+                check_result(value, business_tag=args.business_tag)
+            elif (not isinstance(value.get("documents_markdown"), list) or
+                  (value.get("processing_mode") != "organize" and not isinstance(value.get("translation_prompt"), str))):
+                raise SystemExit("结果缺少 Prompt 或 Markdown 列表。")
             args.output.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
         print(args.output)
     else:
