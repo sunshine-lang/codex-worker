@@ -18,7 +18,8 @@ term_extraction, term_filtering, translate. Choose translate for a new AI transl
 choose revise to change existing translations as requested by the user. For revise, give
 edits as a list of objects with segment_id and target_text. For other actions use edits=[].
 Make only requested changes to rows marked in_scope, using the current target_text as the
-draft. Preserve placeholders, markup, identifiers and technical numbers. The host applies
+draft. Use the required target wording of each enabled TB entry in every revised row.
+Preserve placeholders, markup, identifiers and technical numbers. The host applies
 edits after validating them. A request to explain or inspect can be answered with reply.
 Worker dispatches the requested Langflow action after this turn. For an action awaiting
 execution, describe what is requested, never claim it already succeeded.

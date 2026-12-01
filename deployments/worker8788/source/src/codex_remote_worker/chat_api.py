@@ -21,6 +21,7 @@ from .json_delivery import load_json
 
 class ChatStore:
     def __init__(self, path):
+        self.data_root = path.parent
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
         self.db.execute('PRAGMA journal_mode=WAL')
@@ -94,6 +95,8 @@ class ChatStore:
                         raise JobError('IDEMPOTENCY_CONFLICT', '同一 request_id 对应了不同的聊天请求。', 409)
                     self.db.execute('COMMIT')
                     return load_json(prior[1]), False
+                if any((self.data_root / marker).exists() for marker in ('.maintenance.json', '.desktop-stopped')):
+                    raise JobError('MAINTENANCE', '8788 正在维护或停止，请使用原 request_id 稍后重试。', 503)
                 count = self.db.execute("SELECT count(*) FROM runs WHERE status IN ('queued','running')").fetchone()[0]
                 if count >= capacity:
                     raise JobError('QUEUE_FULL', 'Chat 队列已满，请用原 request_id 稍后重试。', 429)

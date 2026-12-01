@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 from pydantic import SecretStr
 
 from codex_remote_worker.app import create_app
@@ -175,6 +176,38 @@ def test_chat_resumes_translation_and_only_updates_selected_draft(settings, monk
                 wrong_project = await client.post('/v1/chat', json={**request, 'request_id': str(uuid4()),
                     'project_id': 'p2', 'workspace_id': 'ws2'})
                 assert wrong_project.status_code == 409
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(('target', 'expected'), [('周期', 'CHAT_REQUIRED_TERM_MISSING'), ('工作频率', None)])
+def test_chat_validates_enabled_terms_before_returning_edits(settings, monkeypatch, target, expected):
+    decision = {'action': 'revise', 'reply': '已检查。', 'edits': [{'segment_id': '12', 'target_text': target}]}
+    app, settings, _ = make_app(settings, monkeypatch, lambda *_: decision)
+
+    async def exercise():
+        async with app.router.lifespan_context(app), client_for(app, settings) as client:
+            request = request_for()
+            request['document']['segments'][0].update(source_text='Frequency', tb_list=[
+                {'source_text': 'frequency', 'target_text': '频率 / 频次'},
+                {'source': 'frequency', 'target': '频率', 'enabled': True},
+                {'source_text': 'frequency', 'target_text': '周期', 'enabled': False}])
+            receipt = await client.post('/v1/chat', json=request)
+            result = await result_of(client, receipt.json()['chat_run_id'])
+            if expected:
+                assert result['status'] == 'failed' and result['error']['code'] == expected
+                assert 'result' not in result
+            else:
+                assert result['status'] == 'completed'
+                assert result['result']['changed_segment_ids'] == ['12']
+            for name in ('.maintenance.json', '.desktop-stopped'):
+                marker = settings.data_root / name
+                marker.touch()
+                retry = await client.post('/v1/chat', json=request)
+                assert retry.json()['chat_run_id'] == receipt.json()['chat_run_id']
+                fresh = await client.post('/v1/chat', json={**request, 'request_id': str(uuid4())})
+                assert fresh.status_code == 503
+                marker.unlink()
 
     asyncio.run(exercise())
 

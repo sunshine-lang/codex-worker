@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from .common import JobError
-from .contextual_tm import tm_protected_error
+from .contextual_tm import tm_protected_error, tm_terms_present
 from .json_delivery import load_json
 
 Identifier = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')]
@@ -145,8 +145,15 @@ def translation_result(request, edits, *, check_protected=True):
         terms = [{'source_text': t.get('source', t.get('source_text', '')),
                   'target_text': t.get('target', t.get('target_text', '')),
                   'enabled': t.get('enabled', True)} for t in row['tb_list']]
-        if check_protected and tm_protected_error({**row, 'tb_list': terms}, candidate):
-            raise JobError('INVALID_CHAT_RESULT', '改稿未能保留原文的标签、占位符或技术数值。')
+        if check_protected:
+            checked = {**row, 'tb_list': terms}
+            if any(not isinstance(t['target_text'], str) or not t['target_text'].strip()
+                   for t in terms if t['enabled'] is not False):
+                raise JobError('INVALID_CHAT_INPUT', f'句段 {segment_id} 的生效术语缺少目标译法。', 422)
+            if not tm_terms_present(checked, candidate):
+                raise JobError('CHAT_REQUIRED_TERM_MISSING', f'句段 {segment_id} 的改稿缺少生效术语的指定译法。')
+            if tm_protected_error(checked, candidate):
+                raise JobError('INVALID_CHAT_RESULT', '改稿未能保留原文的标签、占位符或技术数值。')
         row['target_text'] = candidate
         changed.append(segment_id)
     return {'type': 'translation', 'base_revision': request.base_revision,
