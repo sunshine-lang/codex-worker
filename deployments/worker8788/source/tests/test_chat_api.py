@@ -134,6 +134,10 @@ def put_skill(settings, project, content):
 
 def test_chat_resumes_translation_and_only_updates_selected_draft(settings, monkeypatch):
     def decide(message, draft):
+        assert message['scope'] == {'type': 'segments', 'segment_ids': ['12']}
+        schema = message['response_schema']
+        assert {'action', 'reply', 'edits'} == set(schema['properties'])
+        assert schema['$defs']['Edit']['required'] == ['segment_id', 'target_text']
         assert draft['rows'][0]['target_text'] == '人工保存的译文'
         assert [r['in_scope'] for r in draft['rows']] == [True, False]
         assert 'Project A rules' in message['project_skills']['term-filter']['files']['SKILL.md']

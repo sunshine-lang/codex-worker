@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .app_server_runner import verify_thread
+from .chat_contract import Decision
 from .common import JobError, canonical
 from .config import read_codex_config
 from .project_session import TOOLS
@@ -44,8 +45,11 @@ class ChatContext:
                 'guide_roles': list(self.guides)}
 
     def message(self):
+        # Resumed translation threads also contain the older row_id / ledger protocol.
+        # Deliver this turn's response contract alongside the editor message.
         return canonical({'request': self.request.message, 'document': self.overview(),
-                          'scope_type': self.request.scope.type, 'project_skills': self.skills}).decode('utf-8')
+                          'scope': self.request.scope.model_dump(mode='json'), 'project_skills': self.skills,
+                          'instructions': INSTRUCTIONS, 'response_schema': Decision.model_json_schema()}).decode('utf-8')
 
     def read(self, tool, arguments, namespace):
         try:
