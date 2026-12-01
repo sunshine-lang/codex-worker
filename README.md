@@ -71,7 +71,7 @@ $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$($state.task_id).
 
 ```json
 {
-  "translation_prompt": "# 角色设定\n\n你是设备面板英译简中的译员。\n\n# 任务目标\n\n为现场操作员翻译操作步骤，使用祈使句。\n\n# 外部指南文档挂载与优先级说明（KNOWLEDGE BASE GUIDELINES）\n\n依据本次 [`01-客户指南.md`](01-%E5%AE%A2%E6%88%B7%E6%8C%87%E5%8D%97.md) 中的术语表和错误码要求。\n\n# 翻译核心准则（CORE TRANSLATION RULES）\n\n面板操作说明中的 Reset button 译为“复位按钮”。使用 TM 时，即使匹配率为 100%，也应核对当前语境和客户修订。\n\n# 格式与避坑强化提醒（FORMATTING DOs & DON'Ts）\n\n错误码 E17 的大小写和数字原样保留。\n\n# 标签保留与交付格式 (TAGS & DELIVERABLES)\n\n保留原文标签和占位符，按调用方约定交付简体中文译文。",
+  "translation_prompt": "# 角色设定\n\n你是设备面板英译简中的译员。\n\n# 任务目标\n\n为现场操作员翻译操作步骤，使用祈使句。\n\n# 外部指南文档挂载与优先级说明（KNOWLEDGE BASE GUIDELINES）\n\n依据本次 [`01-客户指南.md`](01-%E5%AE%A2%E6%88%B7%E6%8C%87%E5%8D%97.md) 中的术语表和错误码要求。\n\n# 翻译核心准则（CORE TRANSLATION RULES）\n\n- **术语库（TB）**　当前句段中，所有已生效且匹配率为 100% 的术语都必须采用指定译法，交付前逐项核对。上游明确指定为必用的术语，即使未提供匹配率，也必须遵从。\n- **翻译记忆（TM）**　匹配率为 100% 的生效候选译文应重点参考。核对本句含义、上下文、生效术语和客户修订，吻合时可复用。与强制 TB 冲突时，采用 TB 指定的译法，调整或重新翻译该句。\n\n面板操作说明中的 Reset button 译为“复位按钮”。\n\n# 格式与避坑强化提醒（FORMATTING DOs & DON'Ts）\n\n错误码 E17 的大小写和数字原样保留。\n\n# 标签保留与交付格式 (TAGS & DELIVERABLES)\n\n保留原文标签和占位符，按调用方约定交付简体中文译文。",
   "documents_markdown": [
     {
       "source_filename": "客户指南.docx",

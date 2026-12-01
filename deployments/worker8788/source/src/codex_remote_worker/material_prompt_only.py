@@ -4,9 +4,9 @@ from pathlib import Path
 
 from .common import JobError, canonical, write_json
 from .finance_source import LOCATOR, RULES, evidence, extract_workbook, position_notes, verify_source_marks
-from .material_agent import MaterialSession, PROMPT_SECTIONS, run_material_io, tool, validate_prompt_outline
+from .material_agent import (MaterialSession, PROMPT_SECTIONS, TB_TM_GUIDANCE, finalize_translation_prompt,
+                             run_material_io, tool, validate_prompt_outline)
 from .material_documents import MAX_DELIVERY
-from .material_references import resolve_references
 
 
 def finish_finance_prompt(prompt, books, requirements="", figure_questions=()):
@@ -26,7 +26,7 @@ def finish_finance_prompt(prompt, books, requirements="", figure_questions=()):
     if missing:
         prompt += "\n\n## Markdown 配图待确认\n\n" + "\n".join("- "+s for s in missing)
     verify_source_marks(prompt, books, requirements)
-    return resolve_references(prompt, [], text_only=True)
+    return finalize_translation_prompt(prompt, [], text_only=True)
 
 
 class FinancePromptSession(MaterialSession):
@@ -42,7 +42,8 @@ class FinancePromptSession(MaterialSession):
         return (rules + "\nMarkdown 原件按其 F 编号、章节、图号引用，保留待确认部分。"
                 "只把本单业务规则写入 Prompt，不链接内部阅读稿。用 material_read 将各份原件从 offset=0 读到 next_offset=null。"
                 "输出含 translation_prompt 字符串的 JSON。按以下一级标题组织成稿，第一节按需保留；"
-                "外部指南一节列来源代号及用途，单个 Prompt 应可独立执行。\n" + "\n".join(PROMPT_SECTIONS))
+                "外部指南一节列来源代号及用途，单个 Prompt 应可独立执行。\n" + "\n".join(PROMPT_SECTIONS)
+                + "\n\n" + TB_TM_GUIDANCE)
 
     def __init__(self, root, job, touch):
         super().__init__(root, job, touch)

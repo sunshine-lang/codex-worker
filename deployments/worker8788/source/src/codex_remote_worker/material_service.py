@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from .common import JobError, canonical, digest, now, safe_name, write_json
-from .material_agent import MaterialSession, run_agent, run_material_io
+from .material_agent import MaterialSession, finalize_translation_prompt, run_agent, run_material_io
 from .finance_source import FINANCE_TAGS, PIPELINE as FINANCE_PIPELINE
 from .material_prompt_only import run_finance_task
 from .material_image_source import image_key
@@ -25,7 +25,6 @@ from .material_documents import DOCUMENT_TYPES, MAX_DELIVERY
 from .material_organize import organize_documents
 from .material_patent import PIPELINE as PATENT_PIPELINE
 from .material_reading_copy import ReadingCopyPromptSession, freeze_reading_copies
-from .material_references import resolve_references
 from .store import InstanceLock, Store
 
 LOG = logging.getLogger(__name__)
@@ -190,7 +189,7 @@ def publish_result(folder, session, agent_result):
     try:
         if session.position_queries:
             agent_result = agent_result.rstrip() + "\n\n## 原行待确认\n\n" + "\n".join(session.position_queries)
-        prompt = resolve_references(agent_result, session.docs)
+        prompt = finalize_translation_prompt(agent_result, session.docs)
     except ValueError as exc:
         raise JobError("INCOMPLETE_DELIVERY", str(exc)) from exc
     if session.markdown_bytes + len(prompt.encode("utf-8")) > MAX_DELIVERY:

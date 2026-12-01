@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from codex_remote_worker.common import JobError, write_json
-from codex_remote_worker.material_agent import MaterialSession, conversation
+from codex_remote_worker.material_agent import CORE_HEADING, TB_TM_RULES, MaterialSession, conversation
 from codex_remote_worker.material_documents import page_preview, standalone_markdown, transcribe
 from codex_remote_worker.material_service import accept, create_material_app, serve_with_desktop_stop
 from codex_remote_worker.store import Store
@@ -211,9 +211,12 @@ def test_slots_zero_files_and_validation(tmp_path):
             assert client.get(f"{ROUTE}/{tasks[0]}/result", headers=AUTH).status_code == 409
         finally:
             release.set()
+        required_section = CORE_HEADING + "\n\n" + "\n".join(TB_TM_RULES) + "\n\n"
+        expected_prompt = prompt.replace(CORE_HEADING + "\n", required_section)
         for t in tasks:
             wait(client, t, "completed")
-            assert client.get(f"{ROUTE}/{t}/result", headers=AUTH).json() == {"translation_prompt": prompt, "documents_markdown": []}
+            result = client.get(f"{ROUTE}/{t}/result", headers=AUTH).json()
+            assert result == {"translation_prompt": expected_prompt, "documents_markdown": []}
         assert client.get(route, headers=AUTH).json()["channels"] == idle
         for d in ({"source_filename": "../a.docx", "content_base64": "Zg=="},
                   {"source_filename": "a.doc", "content_base64": "broken!"},

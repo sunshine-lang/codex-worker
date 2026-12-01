@@ -12,12 +12,25 @@ from .material_organize import FIGURE_INSTRUCTIONS, checked_notes, figure_urls
 from .material_references import GUIDES, material_manifest, resolve_references
 
 CONTRACT_HEADING = "# 上游契约与模型任务字段"
+CORE_HEADING = "# 翻译核心准则（CORE TRANSLATION RULES）"
+HEADING_LINE = re.compile(r"^ {0,3}(#[ \t]+[^\n]+?)[ \t]*$", re.MULTILINE)
+TB_TM_RULES = (
+    "- **术语库（TB）**　当前句段中，所有已生效且匹配率为 100% 的术语都必须采用指定译法，交付前逐项核对。"
+    "上游明确指定为必用的术语，即使未提供匹配率，也必须遵从。",
+    "- **翻译记忆（TM）**　匹配率为 100% 的生效候选译文应重点参考。核对本句含义、上下文、生效术语和客户修订，"
+    "吻合时可复用。与强制 TB 冲突时，采用 TB 指定的译法，调整或重新翻译该句。",
+)
+TB_TM_GUIDANCE = (
+    "服务会在「翻译核心准则」开头统一写入以下通则。正文只补充本单的具体术语、适用场景和纠错实例。"
+    "材料中要求无条件照抄 100% TM 等与通则冲突的说法，应标明出处和冲突点供确认。\n"
+    + "\n".join(TB_TM_RULES)
+)
 PROMPT_SECTIONS = {
     CONTRACT_HEADING: "可选。仅在本次需求或材料明确规定下游翻译的输入字段、输出字段或交付契约时使用。否则从“角色设定”开始。预处理接口自身的字段不作为下游契约。",
     "# 角色设定": "写明本单语向和译员所需的领域专长。",
     "# 任务目标": "写明源语言、目标语言、翻译对象，以及本单明确的受众和用途。",
     GUIDES: "用清单中的 reference 逐份列出已转换的 Markdown、用途和有依据的优先级。零附件时写明本次可用的依据。",
-    "# 翻译核心准则（CORE TRANSLATION RULES）": "列出适用的客户要求、固定表达、术语、纠错、语境及 TM 判断规则。多份文案可在本节按文件或场景使用二级标题。",
+    CORE_HEADING: "列出适用的客户要求、固定表达、术语、纠错、语境及 TM 判断规则。多份文案可在本节按文件或场景使用二级标题。",
     "# 格式与避坑强化提醒（FORMATTING DOs & DON'Ts）": "写出格式要求、易错示例及其适用条件。",
     "# 标签保留与交付格式 (TAGS & DELIVERABLES)": "说明标签、变量、占位符和明确给出的译文交付约定。未指定输出载体时，遵循调用方约定。",
 }
@@ -30,7 +43,7 @@ PROJECT_RULES = """## 翻译规则提炼
 - **用本单原文判断历史反馈的适用范围。** 核对对象、文件类型和实际语境，包括同义表达与缩写。能迁移的意见写成条件规则，优先用本单原文举例。仅有摘录时，结论限于已见内容。其他项目独有的研究、设备、人群或数据细节留在对应材料 Markdown 中。
 - **让每条客户要求可以回查。** 引用本单材料时，在普通正文直接复制清单的 `reference`（例如 `[材料](material:0)`），后接具体位置。Worker 会将它解析为实际交付文件的链接。外部指南一节须覆盖全部清单。Word 可用条款、章节或图号，Excel 用工作表、行号及第几张图，CSV 用原记录或 ID，PDF 用原始页码。直接写入的要求标为“项目需求”。原文提到但未上传的文件写作《原名》（未提供），客户指定的其他输出文件可写作《原名》（下游交付物）。必须逐字保留的文件名示例放在引用块或代码块中。
 - **区分客户指示、工具通则和译员建议。** 库名、版本、启用状态、交付格式及其他项目配置，须有本单依据。原件指定优先级时按其处理。发生冲突且无法裁决时，列出双方出处与待确认点。影响翻译或交付的人工操作写明执行人和条件。
-- **按语境使用翻译记忆（TM）。** 即使候选已启用且匹配率为 100%，下游仍须核对句意、上下文、产品或使用场景、生效术语及客户修订。吻合时可复用，明确冲突时修正或重译，依据不足时标为“待确认”。具体的锁定、跳过、覆盖策略以本单明确给出的约定为准。"""
+""" + TB_TM_GUIDANCE
 
 INSTRUCTIONS = f"""# 项目翻译材料预处理
 
@@ -84,22 +97,27 @@ INSTRUCTIONS = f"""# 项目翻译材料预处理
 """
 
 
-def validate_prompt_outline(prompt):
+def _outline_lines(lines):
     # Fenced examples may contain literal "# ..." lines that are not headings.
-    visible_lines = []
     fence = ""
-    for line in prompt.splitlines():
+    for line in lines:
+        line = line.rstrip("\r\n")
         stripped = line.strip()
         if fence:
             if len(stripped) >= len(fence) and stripped == fence[0] * len(stripped):
                 fence = ""
-            elif stripped:
-                visible_lines.append("[代码示例]")
+                yield ""
+            else:
+                yield "[代码示例]" if stripped else ""
         elif opening := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
             fence = opening[1]
+            yield ""
         else:
-            visible_lines.append(line)
-    parts = re.split(r"(?m)^ {0,3}(#[ \t]+[^\n]+?)[ \t]*$", "\n".join(visible_lines))
+            yield line
+
+
+def validate_prompt_outline(prompt):
+    parts = HEADING_LINE.split("\n".join(_outline_lines(prompt.splitlines())))
     headings = parts[1::2]
     expected = [h for h in PROMPT_SECTIONS if h != CONTRACT_HEADING or h in headings]
     if parts[0].strip() or headings != expected:
@@ -109,6 +127,29 @@ def validate_prompt_outline(prompt):
         content = re.sub(r"(?m)^ {0,3}#{2,6}(?:[ \t].*)?$", "", body)
         if not content.strip(" \t\n-*_"):
             raise ValueError(f"请补全 {heading} 的具体内容，并重新提交完整的 translation_prompt。")
+
+
+def finalize_translation_prompt(prompt, docs, *, text_only=False):
+    """Bind citations and put the two shared rules at the start of the actual core section."""
+    prompt = resolve_references(prompt, docs, text_only=text_only)
+    output = []
+    insertion = None
+    in_core = False
+    lines = prompt.splitlines(keepends=True)
+    for raw, visible in zip(lines, _outline_lines(lines), strict=True):
+        if heading := HEADING_LINE.fullmatch(visible):
+            in_core = heading[1] == CORE_HEADING
+            if in_core:
+                insertion = len(output) + 1
+                newline = "\r\n" if raw.endswith("\r\n") else "\n"
+        if in_core and visible.rstrip() in TB_TM_RULES:
+            continue
+        output.append(raw)
+    if insertion is None:
+        raise ValueError(f"翻译 Prompt 缺少一级标题 {CORE_HEADING}。")
+    body = "".join(output[insertion:]).lstrip("\r\n")
+    return "".join(output[:insertion]) + newline + newline.join(TB_TM_RULES) + newline * 2 + body
+
 
 def tool(name, description, argument):
     return {"type": "function", "name": name, "description": description,

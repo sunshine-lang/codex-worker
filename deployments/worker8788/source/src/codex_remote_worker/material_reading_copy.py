@@ -1,8 +1,8 @@
 """Generate a project prompt from the exact reading copies returned to the caller."""
 from .common import JobError, atomic_write, canonical, digest, write_json
-from .material_agent import MaterialSession, PROJECT_RULES, PROMPT_OUTLINE, TOOLS, run_material_io
+from .material_agent import (MaterialSession, PROJECT_RULES, PROMPT_OUTLINE, TOOLS,
+                             finalize_translation_prompt, run_material_io)
 from .material_documents import MAX_DELIVERY
-from .material_references import resolve_references
 
 
 def freeze_reading_copies(root, documents, markdowns):
@@ -57,7 +57,7 @@ class ReadingCopyPromptSession(MaterialSession):
         if not self.reading_complete or not isinstance(prompt, str) or not prompt.strip():
             raise JobError("INCOMPLETE_DELIVERY", "Prompt 或定稿阅读记录不完整。")
         try:
-            prompt = resolve_references(prompt, self.docs)
+            prompt = finalize_translation_prompt(prompt, self.docs)
         except ValueError as exc:
             raise JobError("INCOMPLETE_DELIVERY", str(exc)) from exc
         if sum(f["bytes"] for f in self.snapshot["files"]) + len(prompt.encode("utf-8")) > MAX_DELIVERY:
