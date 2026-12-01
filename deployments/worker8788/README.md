@@ -6,6 +6,8 @@
 
 8788 使用 `gpt-6.2-sol / medium`，五个通道按整单调度。项目包顶层的 `project_name` 决定工作空间。同名订单按入库顺序使用同一 Codex 对话，不同项目可在空闲通道并行翻译。每单单独查询进度和结果。请求使用 8788 自己的地址和服务令牌。通过 `GET /v1/tasks/capabilities` 确认能力，通过 `POST /v1/tasks/{task_id}/stop` 停止指定订单。返回 `stopping` 时继续轮询该订单，直到状态变为 `stopped` 或其他终态。之前版本的发布清单和验证记录保留在本目录。
 
+[Transflow Chat 联调说明](CHAT.zh-CN.md)包含接口请求、回包和配置。
+
 ## 按句段语言对翻译
 
 `codex/8788-segment-languages-v2` 建立在 `codex/8788-contextual-tm-v2` 上。8788 空闲时停止服务、备份源码，将本分支的 `deployments/worker8788/source/src/codex_remote_worker/` 同步到 8788 安装目录的 `src/codex_remote_worker/`，再按原有方式启动服务。部署成功后，`GET /v1/tasks/capabilities` 的 `language_modes` 包含 `per-segment`。

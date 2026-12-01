@@ -166,6 +166,12 @@ class TaskStore:
             row = self.db.execute('SELECT record FROM tasks WHERE request_key=?', (key,)).fetchone()
             return load_json(row[0]) if row else None
 
+    def has_project(self, name):
+        with self.lock:
+            row = self.db.execute("SELECT 1 FROM tasks WHERE trim(json_extract(record,'$.project_name'))=?"
+                                  " AND json_extract(record,'$.project_id') IS NOT NULL LIMIT 1", (name,)).fetchone()
+        return row is not None
+
     def _bind_project_name(self, name, supplied_id):
         """Called inside the same write transaction as accepting the order and advancing its head."""
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_names'").fetchone():

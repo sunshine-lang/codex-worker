@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
+from weakref import WeakValueDictionary
 
 from .app_server_text import TextAppServerRunner
 from .common import JobError
@@ -18,6 +20,7 @@ class ParallelTextAppServerRunner:
         self.lanes = [lane_factory(settings, slot_id=f'slot-{i+1}') for i in range(count)]
         self.available = asyncio.Queue(maxsize=count)
         self.active = {}
+        self.project_locks = WeakValueDictionary()
         self.started = False
         self.blocked = None
 
@@ -49,31 +52,48 @@ class ParallelTextAppServerRunner:
     def recover(self, job):
         return self.lanes[0].recover(job)
 
+    @asynccontextmanager
+    async def _reserve(self, execution_id, project_name):
+        # Use the existing 8788 project-name binding, including queued jobs from older releases.
+        name = project_name.strip() if self.settings.port == 8788 and project_name else ''
+        lock = self.project_locks.setdefault(name, asyncio.Lock()) if name else nullcontext()
+        async with lock:
+            state = self.ready()
+            if not state['ready']:
+                raise JobError('NOT_READY', state.get('message', state['code']), 503)
+            lane = await self.available.get()
+            self.active[execution_id] = lane.slot_id
+            reusable = True
+            try:
+                yield lane
+            except JobError as exc:
+                if exc.code == 'PROCESS_CLEANUP_FAILED':
+                    self.blocked = exc.public()
+                    reusable = False
+                raise
+            finally:
+                if reusable:
+                    self.active.pop(execution_id, None)
+                    self.available.put_nowait(lane)
+
     async def run(self, job, root, touch, stopped, redactor):
-        state = self.ready()
-        if not state['ready']:
-            raise JobError('NOT_READY', state.get('message', state['code']), 503)
-        lane = await self.available.get()
-        self.active[job['job_id']] = lane.slot_id
-        def tagged_touch(**fields):
-            if 'execution' in fields:
-                fields['execution'] = {**fields['execution'], 'execution_slot': lane.slot_id}
-            touch(**fields)
-        reusable = True
-        try:
+        async with self._reserve(job['job_id'], job.get('project_name')) as lane:
+            def tagged_touch(**fields):
+                if 'execution' in fields:
+                    fields['execution'] = {**fields['execution'], 'execution_slot': lane.slot_id}
+                touch(**fields)
+
             if stopped():
                 raise JobError('CANCEL_REQUESTED', '任务在取得执行通道前已请求停止。')
             result = await lane.run(job, root, tagged_touch, stopped, redactor)
             return {**result, 'execution_slot': lane.slot_id}
-        except JobError as exc:
-            if exc.code == 'PROCESS_CLEANUP_FAILED':
-                self.blocked = exc.public()
-                reusable = False
-            raise
-        finally:
-            if reusable:
-                self.active.pop(job['job_id'], None)
-                self.available.put_nowait(lane)
+
+    async def run_chat(self, run_id, workspace, thread_id, context):
+        from .chat_runner import run_chat_turn
+
+        name = context.request.document.project_name
+        async with self._reserve(run_id, name) as lane:
+            return await run_chat_turn(lane, workspace, thread_id, context)
 
     async def close(self):
         self.started = False

@@ -227,4 +227,7 @@ def create_app(settings: Settings, *, runner=None):
 
     from .translation_task_api import install_translation_tasks
     install_translation_tasks(app, settings, authorized)
+    if settings.port == 8788 and settings.continuous_project_session:
+        from .chat_api import install_chat
+        install_chat(app, settings, authorized)
     return app
