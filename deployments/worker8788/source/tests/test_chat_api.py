@@ -10,7 +10,8 @@ from pydantic import SecretStr
 from codex_remote_worker.app import create_app
 from codex_remote_worker.app_server_pool import ParallelTextAppServerRunner
 from codex_remote_worker.app_server_text import TextAppServerRunner
-from codex_remote_worker.common import canonical, digest, now
+from codex_remote_worker.chat_contract import ChatRequest, Edit, read_decision, translation_result
+from codex_remote_worker.common import JobError, canonical, digest, now
 from codex_remote_worker.config import ChatLangflow
 from test_app_server_adapter import Rpc
 
@@ -137,7 +138,8 @@ def test_chat_resumes_translation_and_only_updates_selected_draft(settings, monk
         assert message['scope'] == {'type': 'segments', 'segment_ids': ['12']}
         schema = message['response_schema']
         assert {'action', 'reply', 'edits'} == set(schema['properties'])
-        assert schema['$defs']['Edit']['required'] == ['segment_id', 'target_text']
+        assert schema['$defs']['Edit']['required'] == ['segment_id']
+        assert set(schema['$defs']['Edit']['properties']) == {'segment_id', 'target_text', 'locked'}
         assert draft['rows'][0]['target_text'] == '人工保存的译文'
         assert [r['in_scope'] for r in draft['rows']] == [True, False]
         assert 'Project A rules' in message['project_skills']['term-filter']['files']['SKILL.md']
@@ -213,6 +215,63 @@ def test_chat_validates_enabled_terms_before_returning_edits(settings, monkeypat
                 assert fresh.status_code == 503
                 marker.unlink()
 
+    asyncio.run(exercise())
+
+
+def test_lock_only_and_text_edits_share_one_document():
+    packet = request_for()
+    packet['scope'] = {'type': 'document'}
+    req = ChatRequest.model_validate(packet)
+    assert req.model_dump(mode='json')['document'] == packet['document']
+    result = translation_result(req, [Edit(segment_id='12', locked=True),
+                                      Edit(segment_id='13', target_text='关闭此窗口。', locked=True)])
+    expected = deepcopy(packet['document'])
+    expected['segments'][0]['locked'] = True
+    expected['segments'][1].update(locked=True, target_text='关闭此窗口。')
+    assert result == {'type': 'translation', 'data': expected, 'base_revision': req.base_revision,
+                      'changed_segment_ids': ['13']}
+    assert 'locked' not in req.document.model_dump()['segments'][0]
+    locked_req = ChatRequest.model_validate({**packet, 'document': expected})
+    assert translation_result(locked_req, [Edit(segment_id='12', locked=True)])['changed_segment_ids'] == []
+    with pytest.raises(JobError) as err:
+        translation_result(locked_req, [Edit(segment_id='12', target_text='更改')])
+    assert err.value.code == 'CHAT_ROW_LOCKED'
+    with pytest.raises(JobError):
+        read_decision(json.dumps({'action': 'reply', 'reply': '{"action":"lock_passed","passed_segment_ids":["12"]}'}))
+
+
+def test_bulk_tm_locks_are_returned_on_scoped_rows(settings, monkeypatch):
+    decision = {'action': 'apply_exact_tm_and_lock', 'reply': '核对', 'edits': []}
+    app, settings, _ = make_app(settings, monkeypatch, lambda *_: decision)
+    request = request_for()
+    base = request['document']['segments'][0]
+    ref = {'match_rate': 100.0, 'source': 'Open', 'target': '打开'}
+    def row(key, target='旧译', refs=None, **extra):
+        return {**base, 'source_text': 'Open', 'segment_id': key, 'target_text': target,
+                'tm_list': [ref] if refs is None else refs, **extra}
+    rows = [row('1'), row('2', '打开', locked=False), row('3', locked=True),
+            row('4', refs=[ref, {**ref, 'target': '开启'}]), row('5', tb_list=[{'target':'开启'}]),
+            row('6', refs=[{**ref, 'enabled': False}]), row('7', refs=[{**ref, 'match_rate': 99}]),
+            row('8', refs=[{**ref, 'target_language': 'de'}]), row('9'),
+            row('10', refs=[{'target_text': '打开', 'match_rate': 100}, ref]),
+            row('11', source_text='Open {0}')]
+    request['document']['segments'] = rows
+    request['scope'] = {'type': 'segments', 'segment_ids': [r['segment_id'] for r in rows if r['segment_id'] != '9']}
+    async def exercise():
+        async with app.router.lifespan_context(app), client_for(app, settings) as client:
+            post = await client.post('/v1/chat', json=request)
+            assert post.status_code == 202
+            value = await result_of(client, post.json()['chat_run_id'])
+            assert value['status'] == 'completed', value
+            result = value['result']
+            expected = deepcopy(request['document'])
+            for idx in (0, 1, 9):
+                expected['segments'][idx].update(locked=True, target_text='打开')
+            assert result == {'type':'translation', 'data':expected, 'base_revision':request['base_revision'],
+                              'changed_segment_ids':['1', '10']}
+            assert '新增锁定 3 段' in value['reply'] and 'passed_segment_ids' not in value['reply']
+            retry = await client.post('/v1/chat', json=request)
+            assert retry.status_code == 200 and retry.json() == value
     asyncio.run(exercise())
 
 

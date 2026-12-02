@@ -66,8 +66,10 @@ Authorization: Bearer <WORKER_SERVICE_TOKEN>
 | `queued` 或 `running` | 继续查同一个 Chat 任务。整单翻译一经受理，查询回包会带上 `translation_task_id`。 |
 | `completed` | 在右侧显示 `reply`。纯问答的 `result` 为 `null`。 |
 | `result.type = term_extraction` 或 `term_filtering` | `result.data.segments` 按 `segment_id` 给出每段的 `data`，其中保留该 Langflow 流程的业务结果。 |
-| `result.type = translation` | `result.data` 是完整译文 JSON。按 `changed_segment_ids` 定位改动，核对 `base_revision` 后只写回对应行的 `target_text`。 |
+| `result.type = translation` | `result.data` 是完整文档。先核对 `base_revision`，再按 `segment_id` 比较每行的 `target_text` 和 `locked`，同一次保存。回包中缺少 `locked` 时保留当前锁定状态。`changed_segment_ids` 仍只列出译文变化的行，只有锁定变化的行也要回填。 |
 | `failed` | 显示 `error.message`，保留 `error.code` 和任务号供联调定位。 |
+
+用户要求替换 100% TM 并锁定时，Worker 在请求选区内按生效候选和语言对检查，逐字复制唯一一致的目标译文。强制术语与原文保护项校验通过后，该段在返回文档中为 `locked: true`。译文原已匹配时可以只锁定。冲突、校验失败及原已锁定的行保留原状。普通改稿仅在用户要求时设置锁定。页面从完整文档读取状态，`reply` 用于展示文字，无需解析锁定段号。
 
 ## Langflow 和项目 Skill 配置
 

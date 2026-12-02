@@ -1,13 +1,14 @@
 """The Transflow Chat request and its structured results."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError, model_serializer, model_validator
 
 from .common import JobError
-from .contextual_tm import tm_protected_error, tm_terms_present
+from .contextual_tm import same_reference_languages, tm_protected_error, tm_terms_present
 from .json_delivery import load_json
 
 Identifier = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')]
@@ -29,6 +30,15 @@ class Segment(BaseModel):
     context: str | None
     tb_list: list[dict]
     tm_list: list[dict]
+    locked: StrictBool | None = None
+
+    @model_serializer(mode='wrap')
+    def preserve_draft_fields(self, serialize):
+        data = serialize(self)
+        if 'locked' not in self.model_fields_set:
+            # Older drafts and their persisted request fingerprints omit this key.
+            data.pop('locked', None)
+        return data
 
 
 class Document(BaseModel):
@@ -94,11 +104,20 @@ class ChatRequest(Contract):
 
 class Edit(Contract):
     segment_id: SegmentId
-    target_text: str = Field(min_length=1)
+    target_text: str | None = Field(default=None, min_length=1)
+    locked: StrictBool = False
+
+    @model_validator(mode='after')
+    def has_change(self):
+        if self.target_text is not None and not self.target_text.strip():
+            raise ValueError('改稿译文不能为空白。')
+        if self.target_text is None and not self.locked:
+            raise ValueError('每项修改需要译文或锁定操作。')
+        return self
 
 
 class Decision(Contract):
-    action: Literal['reply', 'revise', 'term_extraction', 'term_filtering', 'translate']
+    action: Literal['reply', 'revise', 'apply_exact_tm_and_lock', 'term_extraction', 'term_filtering', 'translate']
     reply: str = Field(min_length=1, max_length=20000)
     edits: list[Edit] = Field(default_factory=list, max_length=10000)
 
@@ -106,6 +125,13 @@ class Decision(Contract):
     def check_edits(self):
         if not self.reply.strip() or (self.action == 'revise') != bool(self.edits):
             raise ValueError('需要有效的聊天回复，译后改稿需要句段修改。')
+        if self.reply.lstrip().startswith('{'):
+            try:
+                receipt = load_json(self.reply)
+            except (ValueError, RecursionError):
+                receipt = None
+            if isinstance(receipt, dict) and receipt.get('action') == 'lock_passed':
+                raise ValueError('锁定状态应随文档返回。')
         return self
 
 
@@ -125,39 +151,83 @@ def read_decision(text):
         raise JobError('INVALID_CHAT_RESULT', 'Codex 未返回符合约定的聊天结果。') from None
 
 
+def draft_result(request):
+    return {'type': 'translation', 'base_revision': request.base_revision,
+            'changed_segment_ids': [], 'data': request.document.model_dump(mode='json')}
+
+
+def update_segment(row, target, *, lock, check_protected=True):
+    text_changed = target != row['target_text']
+    if not text_changed and (not lock or row.get('locked') is True):
+        return False
+    if row.get('locked') is True:
+        raise JobError('CHAT_ROW_LOCKED', '本轮改稿包含锁定的句段。', 409)
+    if not target.strip():
+        raise JobError('INVALID_CHAT_RESULT', '空译文不能保存或锁定。')
+    if check_protected:
+        terms = [{'target_text': t.get('target', t.get('target_text')), 'enabled': t.get('enabled', True)}
+                 for t in row['tb_list']]
+        checked = {**row, 'tb_list': terms}
+        if any(not isinstance(t['target_text'], str) or not t['target_text'].strip()
+               for t in terms if t['enabled'] is not False):
+            raise JobError('INVALID_CHAT_INPUT', f"句段 {row['segment_id']} 的生效术语缺少目标译法。", 422)
+        if not tm_terms_present(checked, target):
+            raise JobError('CHAT_REQUIRED_TERM_MISSING', f"句段 {row['segment_id']} 缺少生效术语的指定译法。")
+        if tm_protected_error(checked, target):
+            raise JobError('INVALID_CHAT_RESULT', '译文未能保留原文的标签、占位符或技术数值。')
+    row['target_text'] = target
+    if lock:
+        row['locked'] = True
+    return text_changed
+
+
 def translation_result(request, edits, *, check_protected=True):
-    document = request.document.model_dump(mode='json')
+    result = draft_result(request)
     allowed = {row.segment_id for row in request.selected()}
     changes = {}
     for edit in edits:
-        if edit.segment_id not in allowed or edit.segment_id in changes or not edit.target_text.strip():
-            raise JobError('INVALID_CHAT_RESULT', '改稿含空译文、重复句段或超出了本轮选区。')
-        changes[edit.segment_id] = edit.target_text
-    changed = []
-    for row in document['segments']:
+        if edit.segment_id not in allowed or edit.segment_id in changes:
+            raise JobError('INVALID_CHAT_RESULT', '改稿含重复句段或超出了本轮选区。')
+        changes[edit.segment_id] = edit
+    for row in result['data']['segments']:
         segment_id = row['segment_id']
-        if segment_id not in changes or row['target_text'] == changes[segment_id]:
+        edit = changes.get(segment_id)
+        if edit is None:
             continue
-        if row.get('locked') is True:
-            raise JobError('CHAT_ROW_LOCKED', '本轮改稿包含锁定的句段。', 409)
-        candidate = changes[segment_id]
-        # The translation checker expects normalized TB names; the accepted document stays untouched.
-        terms = [{'source_text': t.get('source', t.get('source_text', '')),
-                  'target_text': t.get('target', t.get('target_text', '')),
-                  'enabled': t.get('enabled', True)} for t in row['tb_list']]
-        if check_protected:
-            checked = {**row, 'tb_list': terms}
-            if any(not isinstance(t['target_text'], str) or not t['target_text'].strip()
-                   for t in terms if t['enabled'] is not False):
-                raise JobError('INVALID_CHAT_INPUT', f'句段 {segment_id} 的生效术语缺少目标译法。', 422)
-            if not tm_terms_present(checked, candidate):
-                raise JobError('CHAT_REQUIRED_TERM_MISSING', f'句段 {segment_id} 的改稿缺少生效术语的指定译法。')
-            if tm_protected_error(checked, candidate):
-                raise JobError('INVALID_CHAT_RESULT', '改稿未能保留原文的标签、占位符或技术数值。')
-        row['target_text'] = candidate
-        changed.append(segment_id)
-    return {'type': 'translation', 'base_revision': request.base_revision,
-            'changed_segment_ids': changed, 'data': document}
+        target = row['target_text'] if edit.target_text is None else edit.target_text
+        if update_segment(row, target, lock=edit.locked, check_protected=check_protected):
+            result['changed_segment_ids'].append(segment_id)
+    return result
+
+
+def apply_exact_tm_and_lock(request):
+    result = draft_result(request)
+    allowed = {row.segment_id for row in request.selected()}
+    counts = Counter()
+    for row in result['data']['segments']:
+        if row['segment_id'] not in allowed or row.get('locked') is True:
+            continue
+        targets = [ref.get('target', ref.get('target_text')) for ref in row['tm_list']
+                   if ref.get('enabled') is not False and ref.get('match_rate') == 100
+                   and same_reference_languages(row, ref)]
+        if not targets:
+            continue
+        if any(not isinstance(t, str) or not t.strip() for t in targets) or len(set(targets)) != 1:
+            counts['候选有冲突或无有效译文'] += 1
+            continue
+        try:
+            changed = update_segment(row, targets[0], lock=True)
+        except JobError as exc:
+            counts[{'CHAT_REQUIRED_TERM_MISSING': '缺少强制术语', 'INVALID_CHAT_INPUT': '术语数据不完整',
+                    'INVALID_CHAT_RESULT': '原文保护项校验未通过'}[exc.code]] += 1
+            continue
+        if changed:
+            result['changed_segment_ids'].append(row['segment_id'])
+        counts['新增锁定'] += 1
+    reply = f"已在返回文档中修改 {len(result['changed_segment_ids'])} 段译文，新增锁定 {counts.pop('新增锁定', 0)} 段。"
+    if counts:
+        reply += '保持原状：' + '；'.join(f'{reason} {n} 段' for reason, n in counts.items()) + '。'
+    return result, reply
 
 
 def order_for_translation(request):

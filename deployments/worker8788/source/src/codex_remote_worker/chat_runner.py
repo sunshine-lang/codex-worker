@@ -14,10 +14,17 @@ from .subscription import effective_config, require_configured_login
 
 
 INSTRUCTIONS = """Handle one message from the Transflow translation editor.
-Return a JSON object with action, reply and edits. Allowed actions are reply, revise,
-term_extraction, term_filtering, translate. Choose translate for a new AI translation;
-choose revise to change existing translations as requested by the user. For revise, give
-edits as a list of objects with segment_id and target_text. For other actions use edits=[].
+Return a JSON object with action, reply and edits. Choose translate for a new AI translation,
+term_extraction or term_filtering for terminology workflows, and reply for a plain answer.
+Choose apply_exact_tm_and_lock with edits=[] when the user asks to apply enabled 100% TM
+and lock the matches throughout the supplied scope. The host finds unambiguous candidates,
+copies eligible text, validates terms and protected content, and locks the resulting rows.
+For more specific rules or individual edits, use revise. Each edit uses segment_id and
+optional target_text and/or locked:true. Omit target_text for a lock-only edit.
+Only lock when requested. Leave existing locks in place. When the user asks for both
+replacement and locking, apply both to the same eligible rows. Lock state is returned
+in the full document. Use plain language in reply; legacy lock_passed receipt formatting
+does not apply. Do not enumerate locking IDs in reply. For actions other than revise use edits=[].
 Make only requested changes to rows marked in_scope, using the current target_text as the
 draft. Use the required target wording of each enabled TB entry in every revised row.
 Preserve placeholders, markup, identifiers and technical numbers. The host applies
