@@ -12,7 +12,7 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .chat_contract import ChatRequest, apply_exact_tm_and_lock, read_decision, read_request, translation_result, unlock_scope_result
+from .chat_contract import ChatDraft, ChatRequest, RowPatch, read_answer, read_request
 from .chat_langflow import Langflow
 from .chat_runner import ChatContext
 from .common import JobError, canonical, contained_file, digest, file_digest, now
@@ -244,8 +244,8 @@ class ChatManager:
                 raise JobError('CHAT_MATERIALS_INVALID', '原翻译任务的项目资料无法读取。', 409) from None
         return guides
 
-    async def _translate(self, request, value):
-        key = str(uuid5(NAMESPACE_URL, value['chat_run_id'] + ':translation'))
+    async def _translate(self, request, value, step_index):
+        key = str(uuid5(NAMESPACE_URL, f"{value['chat_run_id']}:translation:{step_index}"))
         value = {**value, 'submission_key': key}
         self.store.save(value)
         # Record a received task ID even when shutdown interrupts the request.
@@ -263,6 +263,34 @@ class ChatManager:
         record(task_id)
         return await self.langflow.translation(task_id, request)
 
+    async def _apply_answer(self, request, run_id, answer):
+        if not answer.steps:
+            return answer.reply, None
+        draft = ChatDraft(request, self.settings.max_output_bytes)
+        messages = [answer.reply]
+        term_results = []
+        for index, step in enumerate(answer.steps):
+            if isinstance(step, RowPatch):
+                draft.apply(step)
+            elif step.tool == 'checked_exact_tm':
+                messages.append(draft.apply_checked_tm())
+            elif step.tool == 'translate':
+                translations = await self._translate(draft.request_for_tool(), self.store.get(run_id), index)
+                for key, target in translations:
+                    draft.set_fields(draft.selected[key], {'target_text': target})
+                messages.append('翻译已完成。')
+            else:
+                terms = await self.langflow.terms(step.tool, draft.request_for_tool())
+                term_results.append(terms)
+                messages.append(f"术语流程已处理 {len(terms['data']['segments'])} 个句段。")
+        result = draft.result()
+        # The public API has one result slot. Keep the established single-tool response;
+        # for a compound request preserve other tool outputs in the textual answer.
+        if term_results and result is None:
+            result = term_results.pop()
+        messages.extend(canonical(terms).decode('utf-8') for terms in term_results)
+        return '\n'.join(messages), result
+
     async def _execute(self, run_id, request):
         lock = self.workspaces.setdefault((request.project_id, request.workspace_id), asyncio.Lock())
         async with lock, self.capacity:
@@ -274,23 +302,10 @@ class ChatManager:
             try:
                 async with asyncio.timeout(1800):
                     workspace, thread_id, context = await self._context(request)
-                    decision = read_decision(await self.worker.runner.run_chat(run_id, workspace, thread_id, context))
+                    answer = read_answer(await self.worker.runner.run_chat(run_id, workspace, thread_id, context))
                 # The App Server lane is free before calling a Flow that may create a Worker order.
-                result = None
-                reply = decision.reply
                 async with asyncio.timeout(7500):
-                    if decision.action == 'revise':
-                        result = translation_result(request, decision.edits)
-                    elif decision.action == 'apply_exact_tm_and_lock':
-                        result, reply = apply_exact_tm_and_lock(request)
-                    elif decision.action == 'unlock_scope':
-                        result, reply = unlock_scope_result(request)
-                    elif decision.action in ('term_extraction', 'term_filtering'):
-                        result = await self.langflow.terms(decision.action, request)
-                        reply = f'已处理 {len(result["data"]["segments"])} 个句段。'
-                    elif decision.action == 'translate':
-                        result = await self._translate(request, self.store.get(run_id))
-                        reply = '翻译已完成，可查看译文。'
+                    reply, result = await self._apply_answer(request, run_id, answer)
                 completed = {**self.store.get(run_id), 'status': 'completed',
                              'reply': self.worker.redactor.text(reply), 'result': result}
                 if len(canonical(completed)) > self.settings.max_output_bytes:

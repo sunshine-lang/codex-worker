@@ -66,12 +66,14 @@ Authorization: Bearer <WORKER_SERVICE_TOKEN>
 | `queued` 或 `running` | 继续查同一个 Chat 任务。整单翻译一经受理，查询回包会带上 `translation_task_id`。 |
 | `completed` | 在右侧显示 `reply`。纯问答的 `result` 为 `null`。 |
 | `result.type = term_extraction` 或 `term_filtering` | `result.data.segments` 按 `segment_id` 给出每段的 `data`，其中保留该 Langflow 流程的业务结果。 |
-| `result.type = translation` | `result.data` 是完整文档。先核对 `base_revision`，再按 `segment_id` 比较每行的 `target_text` 和 `locked`，同一次保存。回包中缺少 `locked` 时保留当前锁定状态。`changed_segment_ids` 仍只列出译文变化的行，只有锁定变化的行也要回填。 |
+| `result.type = translation` | `result.data` 是完整文档。先核对 `base_revision`，再按 `segment_id` 对照完整文档保存本轮发生变化的字段（例如译文、锁定状态或术语数据）。回包缺少 `locked` 时保留原状态。`changed_segment_ids` 只列出最终译文文字变化的行。 |
 | `failed` | 显示 `error.message`，保留 `error.code` 和任务号供联调定位。 |
 
-用户要求替换 100% TM 并锁定时，Worker 在请求选区内按生效候选和语言对检查，逐字复制唯一一致的目标译文。强制术语与原文保护项校验通过后，该段在返回文档中为 `locked: true`。译文原已匹配时可以只锁定。冲突、校验失败及原已锁定的行保留原状。普通改稿仅在用户要求时设置锁定。页面从完整文档读取状态，`reply` 用于展示文字，无需解析锁定段号。
+Chat 按本轮 `message` 的自然语言含义和 `scope` 处理当前 `document`，无需提交动作名、解锁授权标记或匹配固定句式。问答、解释和未改变数据的请求返回文字 `reply` 和 `result: null`。受支持的术语流程沿用上述结构化业务回包。
 
-明确解锁时，使用现有的 `message` 和 `scope`。整篇可发送“解锁全部句段”或“再帮我把锁定的内容全部都打开吧”；选段使用 `scope.type=segments` 并提供 `segment_ids`，发送“解锁选中句段”。Worker 在本轮范围内只把已有的 `locked: true` 设为 `false`。返回完整文档和原 `base_revision`，译文不变，`changed_segment_ids` 为空数组。没有锁定时也可安全重试。涉及锁定的问答、否定或不明确的请求不会触发解锁。
+需要改数据时，同一轮可连续执行多个字段修改，包括解锁后改稿、修改术语参考和重新锁定。Worker 按句段 ID 在请求范围内应用修改，校验字段格式，以最终底稿的实际差异生成一个完整文档。同一字段多次修改以最后结果为准。只修改锁定状态时所有译文保持原样，`changed_segment_ids` 为 `[]`。页面收到完整文档后对照底稿版本，按本轮实际变更保存。
+
+已有的术语提取、筛选、翻译流程和经校验的 100% TM 批处理可按指令调用。批量 TM 工具自带的术语及保护项检查仅用于该检查流程。一般字段修改由本轮指令决定，无需先通过该翻译流程。
 
 ## Langflow 和项目 Skill 配置
 

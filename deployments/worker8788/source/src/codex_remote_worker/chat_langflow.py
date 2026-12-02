@@ -7,7 +7,7 @@ from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
-from .chat_contract import Edit, order_for_translation, translation_result
+from .chat_contract import order_for_translation
 from .common import JobError, canonical
 from .json_delivery import load_json
 
@@ -139,14 +139,14 @@ class Langflow:
                 or {**result, 'segments': source['segments']} != source
                 or len(result['segments']) != len(source['segments'])):
             raise JobError('LANGFLOW_RESULT_INVALID', '翻译定稿未通过校验或与原订单不一致。', 502)
-        edits = []
+        translations = []
         for original, translated in zip(source['segments'], result['segments'], strict=True):
             if (not isinstance(translated, dict) or not isinstance(translated.get('target_text'), str)
                     or not translated['target_text'].strip()
                     or {**translated, 'target_text': original['target_text']} != original):
                 raise JobError('LANGFLOW_RESULT_INVALID', '翻译定稿的句段匹配或译文内容无效。', 502)
-            edits.append(Edit(segment_id=translated['segment_id'], target_text=translated['target_text']))
-        return translation_result(request, edits, check_protected=False)
+            translations.append((translated['segment_id'], translated['target_text']))
+        return translations
 
     async def guides(self, materials):
         paths = {'project_style': materials.project_style_path, 'general_style': materials.general_style_path}
