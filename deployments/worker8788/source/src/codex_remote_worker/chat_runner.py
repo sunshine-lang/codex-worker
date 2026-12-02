@@ -44,18 +44,23 @@ Write reply in the user's language. Do not return Markdown fences or legacy acti
 
 
 class ChatContext:
-    def __init__(self, request, guides, skills):
+    def __init__(self, request, guides, skills, note_activity):
         self.request = request
         self.guides = guides
         self.skills = skills
         self.selected = {s.segment_id for s in request.selected()}
+        self.locked_in_scope = sum(row.locked is True for row in request.document.segments
+                                   if row.segment_id in self.selected)
+        self.note_activity = note_activity
+
+    def note_scope(self):
+        self.note_activity(f'已核对本轮范围，共 {len(self.selected):,} 段，其中 {self.locked_in_scope:,} 段已锁定。')
 
     def overview(self):
         return {'project_name': self.request.document.project_name,
                 'document_id': self.request.document_id, 'base_revision': self.request.base_revision,
                 'segments': len(self.request.document.segments), 'in_scope': len(self.selected),
-                'locked_in_scope': sum(row.locked is True for row in self.request.document.segments
-                                       if row.segment_id in self.selected),
+                'locked_in_scope': self.locked_in_scope,
                 'guide_roles': list(self.guides)}
 
     def message(self):
@@ -69,9 +74,21 @@ class ChatContext:
         try:
             if tool != 'project_read' or namespace or not isinstance(arguments, dict):
                 raise ValueError('Use project_read to inspect the current draft and return the answer as JSON.')
-            return self._read(arguments), True
+            page = self._read(arguments)
         except (TypeError, ValueError):
             return {'error': '使用 project_read 读取本轮数据，在最终 JSON 的 steps 中提交所需字段修改。'}, False
+        operation = arguments['operation']
+        if operation == 'overview':
+            self.note_scope()
+        elif operation == 'guides':
+            role = arguments['query']
+            if self.guides.get(role):
+                label = {'prompt': '翻译提示词', 'project_style': '项目指南', 'general_style': '通用指南'}[role]
+                self.note_activity(f'已读取{label}片段。')
+        else:
+            self.note_activity({'source': '已读取本轮文稿的句段页。', 'search': '已检索本轮文稿。',
+                                'checks': '已读取本轮检查说明。'}[operation])
+        return page, True
 
     def _read(self, args):
         op = args.get('operation')
@@ -162,6 +179,8 @@ async def run_chat_turn(lane, workspace, expected_thread, context):
             turn_id = started.get('turn', {}).get('id')
             if not turn_id:
                 raise JobError('INVALID_TRACE', 'App Server 未返回聊天轮次编号。')
+            if context.skills:
+                context.note_activity(f'已向本轮会话提交 {len(context.skills)} 项项目技能资料。')
             final_messages = {}
             initial_bytes = rpc.transport_bytes
             while rpc.connected:

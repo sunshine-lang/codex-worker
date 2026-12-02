@@ -61,6 +61,8 @@ GET /v1/chat/{chat_run_id}
 Authorization: Bearer <WORKER_SERVICE_TOKEN>
 ```
 
+提交回执和普通 GET 回包的顶层字段 `latest_activity` 是一行可直接展示的文字。Worker 在动作完成后覆盖它，例如核对了当前范围、读取了一页句段、取回了翻译结果或生成了完整文档。界面每次轮询替换同一行即可；相同动作可能连续出现，两次轮询之间也可能发生多个动作。旧任务没有记录时该字段为 `null`。失败详情看 `error`，完成后的回答和数据仍看 `reply` 和 `result`。文档生成表示 Worker 已生成回包，页面另行确认保存是否成功。
+
 | 状态或结果 | 页面怎么用 |
 | --- | --- |
 | `queued` 或 `running` | 继续查同一个 Chat 任务。整单翻译一经受理，查询回包会带上 `translation_task_id`。 |

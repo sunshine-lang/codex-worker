@@ -185,6 +185,64 @@ def test_chat_resumes_translation_and_only_updates_selected_draft(settings, monk
     asyncio.run(exercise())
 
 
+def test_poll_returns_latest_completed_activity(settings, monkeypatch):
+    from codex_remote_worker.chat_runner import ChatContext
+
+    app, settings, rpc = make_app(settings, monkeypatch, lambda *_: {'reply': '解锁完成。', 'steps': [
+        {'segment_ids': 'scope', 'where': {'locked': True}, 'fields': {'locked': False}}]})
+
+    async def exercise():
+        scope_ready, allow_turn, page_read, allow_finish = (asyncio.Event() for _ in range(4))
+        original_request, original_write = rpc.request, rpc._write
+
+        async def gated_request(method, params, **kwargs):
+            if method == 'turn/start':
+                scope_ready.set()
+                await allow_turn.wait()
+            return await original_request(method, params, **kwargs)
+
+        async def gated_write(message):
+            page_read.set()
+            await allow_finish.wait()
+            return await original_write(message)
+
+        monkeypatch.setattr(rpc, 'request', gated_request)
+        monkeypatch.setattr(rpc, '_write', gated_write)
+        packet = request_for()
+        packet['document']['segments'][0]['locked'] = True
+        async with app.router.lifespan_context(app), client_for(app, settings) as client:
+            receipt = (await client.post('/v1/chat', json=packet)).json()
+            run_id = receipt['chat_run_id']
+            url = '/v1/chat/' + run_id
+            try:
+                assert receipt['status'] == 'queued' and receipt['latest_activity'] == '已接收文档，共 2 段。'
+                await asyncio.wait_for(scope_ready.wait(), 5)
+                current = (await client.get(url)).json()
+                assert current['status'] == 'running'
+                assert current['latest_activity'] == '已核对本轮范围，共 1 段，其中 1 段已锁定。'
+                allow_turn.set()
+                await asyncio.wait_for(page_read.wait(), 5)
+                assert (await client.get(url)).json()['latest_activity'] == '已读取本轮文稿的句段页。'
+                store = app.state.chat.store
+                ctx = ChatContext(ChatRequest.model_validate(packet), {}, {}, lambda text: store.note_activity(run_id, text))
+                assert not ctx.read('project_read', {'operation':'unknown'}, None)[1]
+                assert (await client.post('/v1/chat', json=packet)).json()['latest_activity'] == '已读取本轮文稿的句段页。'
+            finally:
+                allow_turn.set()
+                allow_finish.set()
+            final = await result_of(client, run_id)
+            assert final['latest_activity'] == '已生成完整文档，解锁 1 段，译文变化 0 段。'
+            store.note_activity(run_id, '迟到的更新')
+            assert (await client.get(url)).json() == final
+            # Receipts persisted before the field existed still replay their original result.
+            old = store.get(run_id)
+            del old['latest_activity']
+            store.save(old)
+            assert (await client.get(url)).json() == {**final, 'latest_activity': None}
+            assert (await client.post('/v1/chat', json=packet)).json()['latest_activity'] is None
+    asyncio.run(exercise())
+
+
 def test_freeform_reply_or_compound_updates(settings, monkeypatch):
     def decide(turn, _):
         assert 'scope_unlock_requested' not in turn
@@ -205,6 +263,7 @@ def test_freeform_reply_or_compound_updates(settings, monkeypatch):
             resp = await client.post('/v1/chat', json=packet)
             answer = await result_of(client, resp.json()['chat_run_id'])
             assert answer['status']=='completed' and answer['result'] is None
+            assert answer['latest_activity'] == '已生成回复。'
             assert answer['reply']=='选区有一个锁定句段。'
             request = {**packet, 'message':'去掉选区的限制，然后改写并补注释', 'request_id':str(uuid4())}
             receipt = await client.post('/v1/chat', json=request)
@@ -317,6 +376,7 @@ def test_chat_rejects_model_edits_outside_the_selected_scope(settings, monkeypat
                 result = await result_of(client, receipt.json()['chat_run_id'])
                 assert result['status'] == 'failed'
                 assert result['error']['code'] == 'INVALID_CHAT_RESULT'
+                assert result['latest_activity'] == '已收到并解析本轮回复。'
                 assert 'result' not in result
                 invalid = await client.post('/v1/chat', json={**request, 'scope': {'type': 'segments', 'segment_ids': ['999']}})
                 assert invalid.status_code == 422

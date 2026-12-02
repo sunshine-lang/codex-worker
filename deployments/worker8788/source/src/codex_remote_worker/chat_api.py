@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from functools import partial
 import re
 import sqlite3
 import threading
@@ -56,6 +57,14 @@ class ChatStore:
             self.db.execute('UPDATE runs SET status=?,record=? WHERE run_id=?',
                             (value['status'], canonical(value), value['chat_run_id']))
 
+    def note_activity(self, run_id, text):
+        with self.lock:
+            self.db.execute(
+                """UPDATE runs SET record=CAST(json_set(CAST(record AS TEXT),'$.latest_activity',?) AS BLOB)
+                   WHERE run_id=? AND status='running'
+                   AND json_extract(CAST(record AS TEXT),'$.latest_activity') IS NOT ?""",
+                (text, run_id, text))
+
     def bound_task(self, request):
         with self.lock:
             row = self.db.execute('SELECT anchor_task_id FROM workspaces WHERE project_id=? AND workspace_id=?',
@@ -101,7 +110,8 @@ class ChatStore:
                 if count >= capacity:
                     raise JobError('QUEUE_FULL', 'Chat 队列已满，请用原 request_id 稍后重试。', 429)
                 self._bind(request, task['project_id'] if task else None, task['task_id'] if task else None)
-                value = {'chat_run_id': 'chat_' + uuid4().hex, 'status': 'queued', 'created_at': now()}
+                value = {'chat_run_id': 'chat_' + uuid4().hex, 'status': 'queued', 'created_at': now(),
+                         'latest_activity': f'已接收文档，共 {len(request.document.segments):,} 段。'}
                 self.db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?)', (value['chat_run_id'], str(request.request_id),
                                 fingerprint, 'queued', encoded, canonical(value)))
                 self.db.execute('COMMIT')
@@ -198,7 +208,7 @@ class ChatManager:
         self.executions[run_id] = execution
         execution.add_done_callback(lambda _: self.executions.pop(run_id, None))
 
-    async def _context(self, request):
+    async def _context(self, request, run_id):
         key = digest(canonical([request.project_id, request.workspace_id]))
         workspace = self.settings.data_root / 'chat-workspaces' / key
         thread_id = None
@@ -220,7 +230,10 @@ class ChatManager:
         if workspace.resolve() != workspace:
             raise JobError('PROJECT_BINDING_INVALID', '项目工作目录不符合隔离要求。', 409)
         (workspace / 'work').mkdir(parents=True, exist_ok=True)
-        return workspace, thread_id, ChatContext(request, guides, project_skills(self.settings, request.project_id))
+        context = ChatContext(request, guides, project_skills(self.settings, request.project_id),
+                              partial(self.store.note_activity, run_id))
+        context.note_scope()
+        return workspace, thread_id, context
 
     def _saved_guides(self, task):
         from .task_tools import TaskTools
@@ -253,7 +266,7 @@ class ChatManager:
         def record(task_id):
             task = self.anchor(request, task_id)
             self.store.bind(request, task)
-            self.store.save({**value, 'translation_task_id': task_id})
+            self.store.save({**value, 'translation_task_id': task_id, 'latest_activity': '已取得翻译任务号。'})
 
         try:
             task_id = await asyncio.shield(submission)
@@ -274,15 +287,18 @@ class ChatManager:
                 draft.apply(step)
             elif step.tool == 'checked_exact_tm':
                 messages.append(draft.apply_checked_tm())
+                self.store.note_activity(run_id, '已核对选区内的 100% 翻译记忆。')
             elif step.tool == 'translate':
                 translations = await self._translate(draft.request_for_tool(), self.store.get(run_id), index)
                 for key, target in translations:
                     draft.set_fields(draft.selected[key], {'target_text': target})
                 messages.append('翻译已完成。')
+                self.store.note_activity(run_id, '已取回翻译结果。')
             else:
                 terms = await self.langflow.terms(step.tool, draft.request_for_tool())
                 term_results.append(terms)
                 messages.append(f"术语流程已处理 {len(terms['data']['segments'])} 个句段。")
+                self.store.note_activity(run_id, messages[-1])
         result = draft.result()
         # The public API has one result slot. Keep the established single-tool response;
         # for a compound request preserve other tool outputs in the textual answer.
@@ -301,13 +317,15 @@ class ChatManager:
             self.store.save({**value, 'status': 'running'})
             try:
                 async with asyncio.timeout(1800):
-                    workspace, thread_id, context = await self._context(request)
+                    workspace, thread_id, context = await self._context(request, run_id)
                     answer = read_answer(await self.worker.runner.run_chat(run_id, workspace, thread_id, context))
+                    self.store.note_activity(run_id, '已收到并解析本轮回复。')
                 # The App Server lane is free before calling a Flow that may create a Worker order.
                 async with asyncio.timeout(7500):
                     reply, result = await self._apply_answer(request, run_id, answer)
                 completed = {**self.store.get(run_id), 'status': 'completed',
-                             'reply': self.worker.redactor.text(reply), 'result': result}
+                             'reply': self.worker.redactor.text(reply), 'result': result,
+                             'latest_activity': completed_activity(request, result)}
                 if len(canonical(completed)) > self.settings.max_output_bytes:
                     raise JobError('LIMIT_EXCEEDED', 'Chat 结果超过 Worker 的输出大小限制。')
                 self.store.save(completed)
@@ -325,8 +343,27 @@ class ChatManager:
         self.store.save({**self.store.get(run_id), 'status': 'failed', 'error': {'code': code, 'message': message}})
 
 
+def completed_activity(request, result):
+    if result is None:
+        return '已生成回复。'
+    if result['type'] != 'translation':
+        return f"已生成术语结果，共 {len(result['data']['segments']):,} 段。"
+    locked = unlocked = 0
+    for old, new in zip(request.document.segments, result['data']['segments'], strict=True):
+        was_locked, is_locked = old.locked is True, new.get('locked') is True
+        locked += int(is_locked and not was_locked)
+        unlocked += int(was_locked and not is_locked)
+    details = []
+    if unlocked:
+        details.append(f'解锁 {unlocked:,} 段')
+    if locked:
+        details.append(f'新增锁定 {locked:,} 段')
+    details.append(f"译文变化 {len(result['changed_segment_ids']):,} 段")
+    return '已生成完整文档，' + '，'.join(details) + '。'
+
+
 def public_chat(value):
-    return {key: item for key, item in value.items() if key != 'submission_key'}
+    return {'latest_activity': None, **{key: item for key, item in value.items() if key != 'submission_key'}}
 
 
 def install_chat(app, settings, authorized):
