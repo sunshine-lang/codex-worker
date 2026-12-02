@@ -12,7 +12,7 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .chat_contract import ChatRequest, apply_exact_tm_and_lock, read_decision, read_request, translation_result
+from .chat_contract import ChatRequest, apply_exact_tm_and_lock, read_decision, read_request, translation_result, unlock_scope_result
 from .chat_langflow import Langflow
 from .chat_runner import ChatContext
 from .common import JobError, canonical, contained_file, digest, file_digest, now
@@ -283,6 +283,8 @@ class ChatManager:
                         result = translation_result(request, decision.edits)
                     elif decision.action == 'apply_exact_tm_and_lock':
                         result, reply = apply_exact_tm_and_lock(request)
+                    elif decision.action == 'unlock_scope':
+                        result, reply = unlock_scope_result(request)
                     elif decision.action in ('term_extraction', 'term_filtering'):
                         result = await self.langflow.terms(decision.action, request)
                         reply = f'已处理 {len(result["data"]["segments"])} 个句段。'

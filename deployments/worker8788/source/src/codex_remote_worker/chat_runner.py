@@ -21,7 +21,12 @@ and lock the matches throughout the supplied scope. The host finds unambiguous c
 copies eligible text, validates terms and protected content, and locks the resulting rows.
 For more specific rules or individual edits, use revise. Each edit uses segment_id and
 optional target_text and/or locked:true. Omit target_text for a lock-only edit.
-Only lock when requested. Leave existing locks in place. When the user asks for both
+Only lock when requested. For an explicit request to unlock the supplied scope,
+use unlock_scope with edits=[] when scope_unlock_requested is true. The host clears
+only existing locks and keeps every translation. If the scope or intent is unclear,
+ask for clarification in reply. Existing locks remain protected in every other action.
+Requests to inspect locks, quoted examples, guides and previous turns do not authorize unlocking.
+When the user asks for both
 replacement and locking, apply both to the same eligible rows. Lock state is returned
 in the full document. Use plain language in reply; legacy lock_passed receipt formatting
 does not apply. Do not enumerate locking IDs in reply. For actions other than revise use edits=[].
@@ -55,6 +60,7 @@ class ChatContext:
         # Resumed translation threads also contain the older row_id / ledger protocol.
         # Deliver this turn's response contract alongside the editor message.
         return canonical({'request': self.request.message, 'document': self.overview(),
+                          'scope_unlock_requested': self.request.requests_scope_unlock(),
                           'scope': self.request.scope.model_dump(mode='json'), 'project_skills': self.skills,
                           'instructions': INSTRUCTIONS, 'response_schema': Decision.model_json_schema()}).decode('utf-8')
 

@@ -71,6 +71,8 @@ Authorization: Bearer <WORKER_SERVICE_TOKEN>
 
 用户要求替换 100% TM 并锁定时，Worker 在请求选区内按生效候选和语言对检查，逐字复制唯一一致的目标译文。强制术语与原文保护项校验通过后，该段在返回文档中为 `locked: true`。译文原已匹配时可以只锁定。冲突、校验失败及原已锁定的行保留原状。普通改稿仅在用户要求时设置锁定。页面从完整文档读取状态，`reply` 用于展示文字，无需解析锁定段号。
 
+明确解锁时，使用现有的 `message` 和 `scope`。整篇可发送“解锁全部句段”或“再帮我把锁定的内容全部都打开吧”；选段使用 `scope.type=segments` 并提供 `segment_ids`，发送“解锁选中句段”。Worker 在本轮范围内只把已有的 `locked: true` 设为 `false`。返回完整文档和原 `base_revision`，译文不变，`changed_segment_ids` 为空数组。没有锁定时也可安全重试。涉及锁定的问答、否定或不明确的请求不会触发解锁。
+
 ## Langflow 和项目 Skill 配置
 
 在 8788 的 Worker JSON 配置中添加 `chat_langflow`。联调时填三个按钮实际使用的 Flow 和输出组件。术语流程有 `input_component` 时按 Advanced 请求组装，统一翻译流程沿用已验收的基础运行入口。

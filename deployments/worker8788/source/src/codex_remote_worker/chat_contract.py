@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -101,6 +102,32 @@ class ChatRequest(Contract):
         ids = set(self.scope.segment_ids)
         return [row for row in self.document.segments if row.segment_id in ids]
 
+    def requests_scope_unlock(self):
+        """A model decision alone cannot authorize removing a lock."""
+        user_text = self.message.partition('\n\n【TransFlow 检查回执】')[0].strip()
+        text = ' '.join(user_text.casefold().split()).rstrip('。.!！').strip()
+        selected = self.scope.type == 'segments'
+        zh_scope = r'(?:选中|选定|所选|这些|当前选区)' if selected else r'(?:全文|整篇|整份|整个|当前文档|本篇|本)'
+        zh_target = (rf'(?:(?:{zh_scope})(?:文档)?(?:中|内)?的?)?(?:(?:所有|全部)的?)?'
+                     r'(?:已(?:经)?锁定的?|锁定的)?(?:内容|句段|段落|译文|行|段)?')
+        if selected and len(self.scope.segment_ids) == 1 and self.scope.segment_ids[0].isascii() and self.scope.segment_ids[0].isdigit():
+            zh_target = rf'(?:{zh_target}|第\s*{self.scope.segment_ids[0]}\s*(?:段|行))'
+        zh_verb = r'(?:解锁|解除锁定|取消锁定)'
+        quantifier = r'(?:全部都|全都|全部|都)?'
+        zh_command = (rf'(?:请)?(?:再)?(?:帮我)?(?:把|将)?'
+                      rf'(?:{zh_verb}{zh_target}|{zh_target}{quantifier}{zh_verb}|'
+                      rf'(?:取消|解除|去掉){zh_target}的锁定|'
+                      rf'(?:{zh_scope}的?)?(?:(?:全部|所有)的?)?(?:已(?:经)?)?锁定的'
+                      rf'(?:内容|句段|段落|译文|行|段){quantifier}打开)(?:吧|一下)?')
+        en_scope = r'(?:selected|these)' if selected else r'(?:in (?:this|the) document)'
+        en_noun = r'(?:rows?|segments?|paragraphs?|translations?)'
+        if selected:
+            en_target = rf'(?:(?:the )?{en_scope} (?:locked )?{en_noun}|(?:locked )?{en_noun})'
+        else:
+            en_target = rf'(?:locked )?{en_noun}(?: {en_scope})?'
+        en_command = rf'(?:please )?unlock(?: (?:all(?: the)? |the )?{en_target}| all)?'
+        return bool(re.fullmatch(zh_command, text) or re.fullmatch(en_command, text))
+
 
 class Edit(Contract):
     segment_id: SegmentId
@@ -117,7 +144,7 @@ class Edit(Contract):
 
 
 class Decision(Contract):
-    action: Literal['reply', 'revise', 'apply_exact_tm_and_lock', 'term_extraction', 'term_filtering', 'translate']
+    action: Literal['reply', 'revise', 'apply_exact_tm_and_lock', 'unlock_scope', 'term_extraction', 'term_filtering', 'translate']
     reply: str = Field(min_length=1, max_length=20000)
     edits: list[Edit] = Field(default_factory=list, max_length=10000)
 
@@ -154,6 +181,19 @@ def read_decision(text):
 def draft_result(request):
     return {'type': 'translation', 'base_revision': request.base_revision,
             'changed_segment_ids': [], 'data': request.document.model_dump(mode='json')}
+
+
+def unlock_scope_result(request):
+    if not request.requests_scope_unlock():
+        return None, '请确认要解锁的范围：整篇可发送“解锁全部句段”；部分句段请先选中，再发送“解锁选中句段”。'
+    result = draft_result(request)
+    selected = {row.segment_id for row in request.selected()}
+    count = 0
+    for row in result['data']['segments']:
+        if row['segment_id'] in selected and row.get('locked') is True:
+            row['locked'] = False
+            count += 1
+    return result, f'已在返回文档中解锁 {count} 个句段，译文保持原样。'
 
 
 def update_segment(row, target, *, lock, check_protected=True):
