@@ -1,5 +1,7 @@
 # Worker 8788 Chat 联调
 
+附件、项目文件版本和下载见 [Chat 文件对接](CHAT-FILES.zh-CN.md)。
+
 Transflow 后端提交一条消息，Worker 返回聊天任务号。页面按号查询，完成后在右侧显示回复。有改稿时，回包带完整的新版译文 JSON 和变更句段，Transflow 核对底稿版本后走现有保存方式。
 
 ## 启动与鉴权

@@ -7,6 +7,7 @@ from functools import partial
 import re
 import sqlite3
 import threading
+from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from weakref import WeakValueDictionary
 
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .chat_contract import ChatDraft, ChatRequest, RowPatch, read_answer, read_request
+from .chat_files import FileSession, MIME, ProjectFiles, install_file_routes
 from .chat_langflow import Langflow
 from .chat_runner import ChatContext
 from .common import JobError, canonical, contained_file, digest, file_digest, now
@@ -169,6 +171,7 @@ class ChatManager:
         self.tasks = tasks
         self.langflow = Langflow(settings)
         self.store = ChatStore(settings.data_root / 'chat.sqlite3')
+        self.files = ProjectFiles(self.store)
         self.executions = {}
         self.workspaces = WeakValueDictionary()
         self.capacity = asyncio.Semaphore(settings.max_concurrent_jobs)
@@ -198,6 +201,9 @@ class ChatManager:
         if not callable(getattr(self.worker.runner, 'run_chat', None)):
             raise JobError('CHAT_NOT_READY', '需要 8788 的 Codex App Server 运行方式。', 503)
         task = self.anchor(request, request.translation_task_id) if request.translation_task_id else None
+        owner=(request.project_id,request.workspace_id)
+        for file_id in request.attachments:
+            self.files.file(owner,file_id)
         value, created = self.store.accept(request, task, self.settings.queue_capacity)
         if created:
             self._schedule(value['chat_run_id'], request)
@@ -208,32 +214,56 @@ class ChatManager:
         self.executions[run_id] = execution
         execution.add_done_callback(lambda _: self.executions.pop(run_id, None))
 
-    async def _context(self, request, run_id):
+    async def _context(self, request, run_id, *, file_mode=False):
         key = digest(canonical([request.project_id, request.workspace_id]))
         workspace = self.settings.data_root / 'chat-workspaces' / key
         thread_id = None
         guides = {}
+        task = None
         task_id = request.translation_task_id or self.store.bound_task(request)
         if task_id:
             task = self.anchor(request, task_id)
             if task['status'] != 'completed':
                 raise JobError('SOURCE_TASK_NOT_READY', '原翻译任务还没有可用的定稿。', 409)
             thread_id = task.get('codex_thread_id') or task.get('project_parent_thread')
-            if not thread_id:
+            if not thread_id and not file_mode:
                 raise JobError('CHAT_SESSION_UNAVAILABLE', '这笔订单没有可续接的 Codex 翻译会话。', 409)
             workspace = self.settings.data_root / 'project-workspaces' / digest(task['project_id'].encode('utf-8'))
-            guides = self._saved_guides(task)
+            if not file_mode:
+                guides = self._saved_guides(task)
         elif self.tasks.store.has_project(request.document.project_name.strip()):
             raise JobError('PROJECT_BINDING_REQUIRED', '此项目已有翻译订单，请提供工作区原翻译 task_id。', 409)
         if request.materials:
             guides.update(await self.langflow.guides(request.materials))
+        if file_mode:
+            workspace=self.settings.data_root/'chat-file-runs'/run_id
+            thread_id=None
         if workspace.resolve() != workspace:
             raise JobError('PROJECT_BINDING_INVALID', '项目工作目录不符合隔离要求。', 409)
         (workspace / 'work').mkdir(parents=True, exist_ok=True)
         context = ChatContext(request, guides, project_skills(self.settings, request.project_id),
                               partial(self.store.note_activity, run_id))
+        if file_mode:
+            context.files=await asyncio.to_thread(self._file_session,request,task,run_id)
         context.note_scope()
         return workspace, thread_id, context
+
+    def _file_session(self, request, task, run_id):
+        owner=(request.project_id,request.workspace_id)
+        if task:
+            root=self.tasks.root/task['task_id']
+            for role,entry in task['inputs'].items():
+                filename=entry['filename']
+                if Path(filename).suffix.lower() not in MIME:
+                    continue
+                path=contained_file(root.resolve(),root/'input'/filename)
+                data=path.read_bytes()
+                if digest(data)!=entry['sha256']:
+                    raise JobError('INPUT_CHANGED','原订单的文件指纹不一致。',409)
+                self.files.intake(owner,filename,data,f"anchor:{task['task_id']}:{role}",task=task['task_id'],role=role)
+        heads=self.files.heads(owner)
+        references=[self.files.file(owner,f) for f in request.attachments]
+        return FileSession(self.settings,self.files,owner,[*heads,*references],request.attachments,run_id)
 
     def _saved_guides(self, task):
         from .task_tools import TaskTools
@@ -317,8 +347,16 @@ class ChatManager:
             self.store.save({**value, 'status': 'running'})
             try:
                 async with asyncio.timeout(1800):
-                    workspace, thread_id, context = await self._context(request, run_id)
+                    file_mode=bool(request.attachments or not request.document.segments)
+                    workspace, thread_id, context = await self._context(request, run_id, file_mode=file_mode)
                     answer = read_answer(await self.worker.runner.run_chat(run_id, workspace, thread_id, context))
+                    if not file_mode and (answer.files or any(getattr(s,'tool',None)=='project_files' for s in answer.steps)):
+                        workspace,thread_id,context=await self._context(request,run_id,file_mode=True)
+                        answer=read_answer(await self.worker.runner.run_chat(run_id,workspace,thread_id,context))
+                    if any(getattr(step,'tool',None)=='project_files' for step in answer.steps):
+                        raise JobError('INVALID_CHAT_RESULT','文件会话需要直接返回交付内容。')
+                    if not request.document.segments and answer.steps:
+                        raise JobError('INVALID_CHAT_RESULT','文件任务没有可编辑的译文句段。')
                     self.store.note_activity(run_id, '已收到并解析本轮回复。')
                 # The App Server lane is free before calling a Flow that may create a Worker order.
                 async with asyncio.timeout(7500):
@@ -328,7 +366,13 @@ class ChatManager:
                              'latest_activity': completed_activity(request, result)}
                 if len(canonical(completed)) > self.settings.max_output_bytes:
                     raise JobError('LIMIT_EXCEEDED', 'Chat 结果超过 Worker 的输出大小限制。')
-                self.store.save(completed)
+                prepared=await asyncio.to_thread(context.files.render,answer.files) if answer.files else []
+                if prepared:
+                    completed['file_sources']={'attachments':request.attachments,'parsed_by_8787':context.files.parse_tasks,
+                                               'read_file_ids':list(context.files.readings)}
+                    self.files.complete((request.project_id,request.workspace_id),completed,prepared,self.settings.max_output_bytes)
+                else:
+                    self.store.save(completed)
             except asyncio.CancelledError:
                 self._fail(run_id, 'WORKER_STOPPED', '服务停止中断了本次聊天。')
                 raise
@@ -382,6 +426,7 @@ def install_chat(app, settings, authorized):
 
     app.router.lifespan_context = with_chat
     router = APIRouter(prefix='/v1/chat', dependencies=[Depends(authorized)])
+    install_file_routes(router, settings)
 
     @router.post('')
     async def post_chat(request: Request):

@@ -137,7 +137,7 @@ def test_chat_resumes_translation_and_only_updates_selected_draft(settings, monk
     def decide(message, draft):
         assert message['scope'] == {'type': 'segments', 'segment_ids': ['12']}
         schema = message['response_schema']
-        assert {'reply','steps'} == set(schema['properties'])
+        assert {'reply','steps','files'} == set(schema['properties'])
         assert set(schema['$defs']['RowPatch']['required']) == {'segment_ids','fields'}
         assert draft['rows'][0]['target_text'] == '人工保存的译文'
         assert [r['in_scope'] for r in draft['rows']] == [True, False]

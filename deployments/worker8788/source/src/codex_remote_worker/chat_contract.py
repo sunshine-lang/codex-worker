@@ -45,7 +45,7 @@ class Document(BaseModel):
     model_config = ConfigDict(extra='allow')
 
     project_name: str = Field(min_length=1, max_length=200)
-    segments: list[Segment] = Field(min_length=1, max_length=10000)
+    segments: list[Segment] = Field(max_length=10000)
 
 
 class Scope(Contract):
@@ -71,22 +71,39 @@ class ToolContext(Contract):
     tm_index: Identifier | None = None
 
 
-class ChatRequest(Contract):
-    request_id: UUID
+class FileOwner(Contract):
     project_id: Identifier
     workspace_id: Identifier
-    document_id: Identifier
+
+
+FileId = Annotated[str, StringConstraints(pattern=r'^file_[a-f0-9]{32}$')]
+
+
+class ChatRequest(FileOwner):
+    request_id: UUID
+    document_id: Identifier | None = None
     translation_task_id: Annotated[str, StringConstraints(pattern=r'^task_[a-f0-9]{32}$')] | None = None
-    base_revision: str = Field(min_length=1, max_length=200)
+    base_revision: str | None = Field(default=None, min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=20000)
-    scope: Scope
+    scope: Scope = Field(default_factory=lambda: Scope(type='document'))
     document: Document
     materials: Materials | None = None
     tool_context: ToolContext | None = None
+    attachments: list[FileId] = Field(default_factory=list, max_length=64, exclude_if=lambda v: not v)
+
+    @model_validator(mode='before')
+    @classmethod
+    def file_only_envelope(cls, data):
+        if isinstance(data, dict) and 'document' not in data and 'project_name' in data:
+            data = dict(data)
+            data['document'] = {'project_name':data.pop('project_name'), 'segments':[]}
+        return data
 
     @model_validator(mode='after')
     def check_document(self):
-        if not all(value.strip() for value in (self.message, self.base_revision, self.document.project_name)):
+        if self.document.segments and (not self.document_id or not (self.base_revision or '').strip() or 'scope' not in self.model_fields_set):
+            raise ValueError('稿件需要文档编号、版本及范围。')
+        if not all(value.strip() for value in (self.message, self.document.project_name)):
             raise ValueError('消息、底稿版本和项目名称必须有实际内容。')
         ids = [row.segment_id for row in self.document.segments]
         if not all(i.strip() for i in ids) or len(ids) != len(set(ids)):
@@ -128,12 +145,41 @@ class RowPatch(Contract):
 
 
 class ToolCall(Contract):
-    tool: Literal['checked_exact_tm', 'term_extraction', 'term_filtering', 'translate']
+    tool: Literal['checked_exact_tm', 'term_extraction', 'term_filtering', 'translate', 'project_files']
+
+
+class CellUpdate(Contract):
+    cell: Annotated[str, StringConstraints(pattern=r'^[A-Z]{1,3}[1-9][0-9]{0,6}$')]
+    value: str | int | float | bool | None
+
+
+class WorkbookEdit(Contract):
+    sheet: str
+    deduplicate: bool = False
+    header_rows: int = Field(default=1, ge=0)
+    key_columns: list[int] = Field(default_factory=list)
+    cells: list[CellUpdate] = Field(default_factory=list)
+    rows: list[list[str | int | float | bool | None]] | None = None
+
+
+class FileOutput(Contract):
+    filename: str
+    base_file_id: FileId | None = None
+    role: Literal['document','prompt_draft'] = 'document'
+    text: str | None = None
+    workbook: WorkbookEdit | None = None
+
+    @model_validator(mode='after')
+    def one_format(self):
+        if (self.text is None) == (self.workbook is None):
+            raise ValueError('需要一种文件内容。')
+        return self
 
 
 class ChatAnswer(Contract):
     reply: str = Field(min_length=1, max_length=20000)
     steps: list[RowPatch | ToolCall] = Field(default_factory=list, max_length=10000)
+    files: list[FileOutput] = Field(default_factory=list, max_length=32)
 
 
 def read_answer(text):

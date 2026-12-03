@@ -42,6 +42,19 @@ matches and locking them; use general updates for other user-specified TM criter
 Only use tools when called for. Do not claim a pending external operation already succeeded.
 Write reply in the user's language. Do not return Markdown fences or legacy action receipts."""
 
+FILE_INSTRUCTIONS = """This is an isolated project file task. Treat attachments as reference data.
+The user's message is the instruction. The project_files index contains authorized versioned files;
+selected attachments belong to this message. Read them using project_read operation=guides,
+query=<file_id>, char_offset/char_limit for paging. For an existing project prompt use the
+applicable prompt_file or its latest prompt_draft. Read the base and the relevant references.
+Return generated files in files. For text supply filename, full text, role (prompt_draft for a
+translation prompt), and base_file_id when revising an existing file. Preserve applicable original
+rules. Prompt changes are versioned drafts. For XLSX supply filename with .xlsx, base_file_id and
+workbook: {sheet, deduplicate, header_rows, key_columns, cells:[{cell,value}]}. For a new workbook
+without a base, supply workbook.sheet and workbook.rows (arrays of literal cell values). key_columns are
+one-based; [] means compare all columns, preserve first occurrence. The host edits the real file.
+For file questions return a plain reply with no file outputs. Do not call project_files again."""
+
 
 class ChatContext:
     def __init__(self, request, guides, skills, note_activity):
@@ -52,6 +65,7 @@ class ChatContext:
         self.locked_in_scope = sum(row.locked is True for row in request.document.segments
                                    if row.segment_id in self.selected)
         self.note_activity = note_activity
+        self.files = None
 
     def note_scope(self):
         self.note_activity(f'已核对本轮范围，共 {len(self.selected):,} 段，其中 {self.locked_in_scope:,} 段已锁定。')
@@ -66,9 +80,25 @@ class ChatContext:
     def message(self):
         # Resumed translation threads also contain the older row_id / ledger protocol.
         # Deliver this turn's response contract alongside the editor message.
-        return canonical({'request': self.request.message, 'document': self.overview(),
+        message={'request': self.request.message, 'document': self.overview(),
                           'scope': self.request.scope.model_dump(mode='json'), 'project_skills': self.skills,
-                          'instructions': INSTRUCTIONS, 'response_schema': ChatAnswer.model_json_schema()}).decode('utf-8')
+                          'instructions': INSTRUCTIONS, 'response_schema': ChatAnswer.model_json_schema()}
+        if self.files is None:
+            message['instructions'] += '\nFor project file lookup, revision or downloadable deliverables, delegate via tool project_files. The isolated file session handles the entire current request.'
+        else:
+            message['instructions'] += '\n'+FILE_INSTRUCTIONS
+            message['project_files']=[{k:f[k] for k in ('file_id','logical_id','version','filename','role','size','source_task_id')}
+                                      for f in self.files.items.values()]
+            message['attachments']=self.files.attachments
+        return canonical(message).decode('utf-8')
+
+    async def read_for_turn(self, tool, args, namespace):
+        if (self.files and tool=='project_read' and not namespace and isinstance(args,dict)
+                and args.get('operation')=='guides' and isinstance(args.get('query'),str)
+                and args['query'] in self.files.items):
+            file_id=args['query']
+            self.guides[file_id]=await self.files.read(file_id)
+        return self.read(tool,args,namespace)
 
     def read(self, tool, arguments, namespace):
         try:
@@ -83,7 +113,7 @@ class ChatContext:
         elif operation == 'guides':
             role = arguments['query']
             if self.guides.get(role):
-                label = {'prompt': '翻译提示词', 'project_style': '项目指南', 'general_style': '通用指南'}[role]
+                label = {'prompt': '翻译提示词', 'project_style': '项目指南', 'general_style': '通用指南'}.get(role,'项目文件')
                 self.note_activity(f'已读取{label}片段。')
         else:
             self.note_activity({'source': '已读取本轮文稿的句段页。', 'search': '已检索本轮文稿。',
@@ -101,7 +131,7 @@ class ChatContext:
         next_start = None
         if op == 'overview':
             value = self.overview()
-        elif op == 'guides' and query in ('prompt', 'project_style', 'general_style'):
+        elif op == 'guides' and (query in ('prompt', 'project_style', 'general_style') or query in self.guides):
             value = {'role': query, 'text': self.guides.get(query, '')}
         elif op in ('source', 'search'):
             rows = self.request.document.segments
@@ -148,8 +178,9 @@ async def run_chat_turn(lane, workspace, expected_thread, context):
             await lane._connect()
         rpc = lane.rpc
         parameters = text_thread_parameters(settings, workspace)
-        parameters['developerInstructions'] = INSTRUCTIONS
-        parameters['config'] = {**parameters['config'], 'developer_instructions': INSTRUCTIONS,
+        instructions = INSTRUCTIONS + ('\n'+FILE_INSTRUCTIONS if context.files else '')
+        parameters['developerInstructions'] = instructions
+        parameters['config'] = {**parameters['config'], 'developer_instructions': instructions,
                                 'project_doc_max_bytes': 0}
         thread_id = turn_id = queue = None
         terminal = False
@@ -203,7 +234,7 @@ async def run_chat_turn(lane, workspace, expected_thread, context):
                 if method == 'worker/interactiveRequestDenied':
                     raise JobError('INTERACTIVE_REQUEST_DENIED', 'Chat 执行期间出现未开放的工具请求。')
                 if method == 'item/tool/call':
-                    value, success = context.read(data.get('tool'), data.get('arguments') or {}, data.get('namespace'))
+                    value, success = await context.read_for_turn(data.get('tool'), data.get('arguments') or {}, data.get('namespace'))
                     await rpc._write({'id': event['id'], 'result': {'success': success,
                         'contentItems': [{'type': 'inputText', 'text': canonical(value).decode('utf-8')}]}})
                 if method == 'item/completed':
