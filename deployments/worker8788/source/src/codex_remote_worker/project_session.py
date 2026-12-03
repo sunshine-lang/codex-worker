@@ -11,7 +11,7 @@ import re
 import sqlite3
 
 from .common import JobError, canonical, digest, file_digest, now, write_json
-from .contextual_tm import CONTEXTUAL_TM, resolve_tm_choice
+from .contextual_tm import CONTEXTUAL_TM, missing_terms, resolve_tm_choice
 from .json_delivery import check_json_result, load_json
 from .project_activity import ACTION_WINDOW, completed_action
 from .project_context import normalized, terms
@@ -42,7 +42,10 @@ TOOLS = [
         'char_limit': {'type': 'integer', 'minimum': 0}})},
     {'type': 'function', 'name': 'project_write', 'description':
      'Save translations or revise ANY previously saved model row in this project. Read source first. '
-     'Choose any rows and group size. A write is atomic and invalidates the revised rows\' review approvals. '
+     'Choose any rows and group size. Inspect saved_row_ids and retry only rows in term_revisions with '
+     'the approved terms in their actual translation. If required_in_source_phrases is given, fix the '
+     'corresponding translated label itself. Adding a term in a separate explanation does not fix the label. '
+     'Edits invalidate prior review approvals. '
      'When the complete draft is saved, the returned phase becomes reviewing: continue self-review in the same turn. '
      'notes replaces durable project notes: keep important contextual decisions, ambiguities and progress here '
      'so they remain available after context compaction. Empty rows can update notes alone. 100% TM is locked.',
@@ -198,6 +201,11 @@ class ProjectSession:
         self.values, self.versions, self.approved = copy.deepcopy(values), dict(versions), dict(approved)
         self.notes, self.review_note, self.phase = state['notes'], state['review_note'], state['phase']
         self.semantic_findings = findings
+        if self.settings.port == 8788:
+            for key, row in self.values.items():
+                if missing_terms(self.records[int(key)], row['target_text']):
+                    self.approved.pop(key, None)
+                    self.semantic_findings.pop(key, None)
         self.revisions, self.calls = state['revisions'], audit['calls']
         # A resumed model must receive the current source again before edits/approvals.
         # Re-read checks after resume; their content depends on every current translation.
@@ -258,7 +266,8 @@ class ProjectSession:
             return []
         record = self.records[i]
         return check_row({'id': key, 'excel_row': i+1, 'source': record['source_text'],
-            'terms': [{'source': t['source_text'], 'target': t['target_text']} for t in record['tb_list']]},
+            'terms': [{'source': t.get('source_surface') or t['source_text'], 'target': t['target_text']}
+                      for t in record['tb_list'] if t.get('enabled') is not False]},
             value['target_text'], target_language=record['target_language'])
 
     def _read(self, args):
@@ -360,10 +369,23 @@ class ProjectSession:
             raise ValueError('Unknown, duplicate or locked row ID; no rows were saved.')
         if not set(ids) <= self.source_seen:
             raise ValueError('Read the complete original source pages before translating these rows.')
-        rows = args['rows']
-        if self.contextual_tm:
-            rows = [{**r, 'target_text': resolve_tm_choice(self.records[int(r['row_id'])], r.get('target_text'),
-                     r.get('tm_decision'), fill_reuse=True)} for r in rows]
+        rows, term_revisions = [], []
+        strict_terms = self.settings.port == 8788
+        for row in args['rows']:
+            key = row['row_id']
+            record = self.records[int(key)]
+            if self.contextual_tm:
+                target = resolve_tm_choice(record, row.get('target_text'), row.get('tm_decision'),
+                                           fill_reuse=True, check_reuse_terms=not strict_terms)
+                row = {**row, 'target_text': target}
+            if strict_terms and isinstance(row.get('target_text'), str):
+                missing = missing_terms(record, row['target_text'])
+                if missing:
+                    term_revisions.append({'row_id': key, 'segment_id': record.get('segment_id'),
+                        'missing_terms': missing})
+                    continue
+            rows.append(row)
+        ids = [r['row_id'] for r in rows]
         check_json_result(self.write_packet(ids), {'rows': rows})
         proposal = {**self.values, **{r['row_id']:r for r in rows}}
         if len(canonical({'rows':list(proposal.values())})) > self.settings.max_output_bytes:
@@ -382,7 +404,7 @@ class ProjectSession:
         self.notes = notes
         if self.phase == 'translating' and set(self.values) == self.allowed:
             self.begin_review()
-        return {'saved_row_ids':ids, **self.overview(),
+        return {'saved_row_ids':ids, **self.overview(), **({'term_revisions': term_revisions} if term_revisions else {}),
                 'rule_warnings': [w for k in ids for w in self.warnings(int(k))][:32]}
 
     def _review(self, args):
@@ -396,6 +418,11 @@ class ProjectSession:
         for k in ids:
             if self.version(k) is None or self.review_seen.get(k) != self.version(k):
                 raise ValueError('Read the complete CURRENT source and translation in this review turn before approving row '+k)
+            if self.settings.port == 8788 and k in self.values:
+                missing = missing_terms(self.records[int(k)], self.values[k]['target_text'])
+                if missing:
+                    raise ValueError('Use project_write to revise row '+k+' with: '+
+                                     ', '.join(t['target_text'] for t in missing))
         if 'issues' in args:
             findings = group_semantic_issues(args['issues'], set(ids))
             for k in ids:
@@ -420,7 +447,8 @@ class ProjectSession:
         activity = completed_action(self, name, args, result, at, revisions_before)
         self.calls.append({'tool':name, 'phase':self.phase, 'at':at, 'activity':activity,
             **{k:args[k] for k in ('operation','start','count','char_offset','char_limit','query','row_ids') if k in args},
-            'written_row_ids':[r['row_id'] for r in args.get('rows',[])]})
+            'written_row_ids':result.get('saved_row_ids', []),
+            **({'term_revisions': result['term_revisions']} if result.get('term_revisions') else {})})
         self._persist()
         write_json(self.root/'control/project-session-tools.json', {'task_id':self.task['task_id'],'calls':self.calls})
         return result

@@ -2,7 +2,7 @@
 import re
 from collections import Counter
 
-from .contextual_tm import tm_protected_error
+from .contextual_tm import target_term_count, tm_protected_error
 
 FILENAME = 'review-issues.json'
 SEMANTIC_CODES = {'revise': 'SEMANTIC_REVISE', 'needs_review': 'SEMANTIC_NEEDS_REVIEW'}
@@ -55,9 +55,7 @@ def _missing_terms(record, target):
             continue
         seen.add(key)
         count = max(1, len(re.findall(_word_pattern(surface), record['source_text'], re.IGNORECASE)))
-        options = {word.strip() for word in re.split(r'\s+/\s+', expected) if word.strip()}
-        pattern = '|'.join(_word_pattern(word) for word in sorted(options, key=lambda word: (-len(word), word)))
-        if len(re.findall(pattern, target)) < count:
+        if target_term_count(expected, target) < count:
             yield f'TERM_MISMATCH: 缺少生效术语或其出现次数不足：{source} → {expected}'
 
 

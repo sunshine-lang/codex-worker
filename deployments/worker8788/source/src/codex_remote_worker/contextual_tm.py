@@ -46,18 +46,67 @@ def same_reference_languages(record, ref):
                for k in ('source_language', 'target_language'))
 
 
-def tm_terms_present(record, target):
-    for term in record['tb_list']:
-        if term.get('enabled') is False:
-            continue
-        alternatives = re.split(r'\s+/\s+', term['target_text'])
-        def present(word):
+CJK = r'[\u3400-\u9fff\uf900-\ufaff]'
+MIXED_SPACING = re.compile(rf'(?<={CJK}) +(?=[A-Za-z0-9])|(?<=[A-Za-z0-9]) +(?={CJK})')
+
+
+def term_text(value):
+    return MIXED_SPACING.sub('', ' '.join(value.split()))
+
+
+def target_term_count(expected, target):
+    patterns = []
+    for word in sorted(re.split(r'\s+/\s+', expected.strip()), key=len, reverse=True):
+        word = term_text(word)
+        if word:
             left = r'(?<![A-Za-z0-9])' if re.match(r'[A-Za-z0-9]', word) else ''
             right = r'(?![A-Za-z0-9])' if re.search(r'[A-Za-z0-9]$', word) else ''
-            return bool(re.search(left + re.escape(word) + right, target))
-        if not any(present(word.strip()) for word in alternatives if word.strip()):
-            return False
-    return True
+            patterns.append(left + re.escape(word) + right)
+    return len(re.findall('|'.join(patterns), term_text(target))) if patterns else 0
+
+
+QUOTED_TEXT = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」')
+
+
+def aligned_quoted_text(source, target):
+    originals = [m.group(m.lastindex) for m in QUOTED_TEXT.finditer(source)]
+    if not originals:
+        return []
+    phrases = []
+    for label in QUOTED_TEXT.finditer(target):
+        reference = re.match(r'\s*[（(]([^()（）\n]+)[)）]', target[label.end():])
+        if reference:
+            for phrase in originals:
+                if term_text(reference[1]).casefold() == term_text(phrase).casefold():
+                    phrases.append((phrase, label.group(label.lastindex)))
+                    break
+    return phrases
+
+
+def missing_terms(record, target, *, check_phrases=True):
+    effective = [t for t in record['tb_list'] if t.get('enabled') is not False]
+    phrases = aligned_quoted_text(record['source_text'], target) if effective and check_phrases else []
+    gaps = []
+    for term in effective:
+        source = term['source_text']
+        expected = term['target_text']
+        surface = (term.get('source_surface') or source).strip()
+        flags = 0 if surface.isupper() else re.IGNORECASE
+        left = r'(?<![A-Za-z0-9])' if re.match(r'[A-Za-z0-9]', surface) else ''
+        right = r'(?![A-Za-z0-9])' if re.search(r'[A-Za-z0-9]$', surface) else ''
+        misplaced = [phrase for phrase, label in phrases
+                     if re.search(left + re.escape(surface) + right, phrase, flags)
+                     and not target_term_count(expected, label)]
+        if misplaced or not target_term_count(expected, target):
+            gap = {'source_text': source, 'target_text': expected}
+            if misplaced:
+                gap['required_in_source_phrases'] = misplaced
+            gaps.append(gap)
+    return gaps
+
+
+def tm_terms_present(record, target):
+    return not missing_terms(record, target, check_phrases=False)
 
 
 def tm_protected_error(record, target):
@@ -134,7 +183,7 @@ def contextual_auto(record):
     return None
 
 
-def resolve_tm_choice(record, target, decision, *, fill_reuse=False):
+def resolve_tm_choice(record, target, decision, *, fill_reuse=False, check_reuse_terms=True):
     if (not isinstance(decision, dict) or set(decision) != {'action', 'candidate_id'}
             or decision['action'] not in ('reuse', 'adapt', 'retranslate')
             or not isinstance(decision['candidate_id'], str) or not isinstance(target, str)):
@@ -153,7 +202,7 @@ def resolve_tm_choice(record, target, decision, *, fill_reuse=False):
                 target = ref['target_text']
             if target != ref['target_text']:
                 raise ValueError('TM_REUSE_CHANGED: 原样复用必须等于被选候选的译文。')
-            if not tm_terms_present(record, target):
+            if check_reuse_terms and not tm_terms_present(record, target):
                 raise ValueError('TM_TERM_CONFLICT: 被选候选缺少本句的生效术语，请调整译文或重新翻译。')
         elif target == ref['target_text']:
             raise ValueError('TM_DECISION_INVALID: 未改动被选候选时应使用 reuse。')

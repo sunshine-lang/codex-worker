@@ -6,6 +6,7 @@ from pathlib import Path
 from zipfile import ZipFile, BadZipFile
 
 from .common import JobError
+from .contextual_tm import target_term_count
 
 def make_records(headers, rows, source_column='en', target_column='zh-CN'):
     if len(headers) != len(set(headers)) or any(not isinstance(h, str) or not h.strip() for h in headers):
@@ -55,12 +56,7 @@ def check_row(record, translation, *, target_language='zh-CN'):
             spans.append(match.span())
             # A spaced slash declares glossary alternatives. Bare slashes, e.g.
             # 输入/输出, remain part of one exact term rather than two alternatives.
-            targets = [value.strip() for value in re.split(r'\s+/\s+', term['target']) if value.strip()]
-            def present(target):
-                prefix = r'(?<![A-Za-z0-9])' if re.match(r'[A-Za-z0-9]', target) else ''
-                suffix = r'(?![A-Za-z0-9])' if re.search(r'[A-Za-z0-9]$', target) else ''
-                return re.search(prefix + re.escape(target) + suffix, translation) is not None
-            if not any(present(target) for target in targets):
+            if not target_term_count(term['target'], translation):
                 add('term', f"缺少生效术语：{term['source']} → {term['target']}")
     placeholders = r'\{[^{}]*\}|%(?:\d+\$)?[sdif]|<[^<>]+>'
     if Counter(re.findall(placeholders,en)) != Counter(re.findall(placeholders,translation)):

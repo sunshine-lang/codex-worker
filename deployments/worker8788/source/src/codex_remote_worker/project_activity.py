@@ -79,6 +79,12 @@ def completed_action(session, tool, args, result, at, revisions_before):
             action, message = 'save_review_note', '已保存 Worker 自检备注'
     else:
         raise ValueError('Unknown completed project tool')
+    if result.get('term_revisions'):
+        rejected = len(result['term_revisions'])
+        if not result['saved_row_ids']:
+            action, message = 'request_revision', f'{rejected} 段缺少生效术语，已退回修订'
+        else:
+            message += f'，另有 {rejected} 段缺少生效术语，已退回修订'
     return {**event, 'action': action, 'message': message}
 
 

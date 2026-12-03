@@ -21,7 +21,7 @@ from .runner import codex_config_digest
 from .tm_policy import select_tm100
 from .project_activity import activity_progress
 from .project_recovery import interruption_key, queue_resume, service_interruption
-from .contextual_tm import CONTEXTUAL_TM, contextual_auto, contextual_candidates, tm_receipt, verify_tm_report
+from .contextual_tm import CONTEXTUAL_TM, contextual_auto, contextual_candidates, missing_terms, tm_receipt, verify_tm_report
 from .qa import check_row
 from .review_issues import FILENAME as REVIEW_ISSUES_FILENAME, build_review_report, group_semantic_issues
 from .segment_languages import PER_SEGMENT, LANGUAGE_INSTRUCTIONS, require_segment_languages
@@ -560,6 +560,12 @@ class TaskManager:
                         decisions[key] = {'segment_id': record.get('segment_id'), 'actor': 'agent', **item['tm_decision']}
         if set(values) != {str(i) for i in range(task['total_rows'])}:
             raise JobError('INCOMPLETE_RESULT', '整单译文缺失或重复。')
+        if self.settings.port == 8788:
+            for index in plan['pending']:
+                absent = missing_terms(plan['records'][index], values[str(index)])
+                if absent:
+                    terms = '、'.join(term['target_text'] for term in absent)
+                    raise JobError('TERM_MISMATCH', f'第 {index+1} 段缺少生效术语：{terms}。未发布译文。')
         result = copy.deepcopy(plan['original'])
         rows = result['segments'] if plan['project'] else result if isinstance(result, list) else [result]
         for index, row in enumerate(rows):
