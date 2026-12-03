@@ -22,6 +22,7 @@ from .material_image_source import image_key
 from .material_markdown_session import prepare_markdown_readings
 from .material_patent_session import run_patent_task
 from .material_documents import DOCUMENT_TYPES, MAX_DELIVERY
+from . import material_parse
 from .material_organize import organize_documents
 from .material_patent import PIPELINE as PATENT_PIPELINE
 from .material_reading_copy import ReadingCopyPromptSession, freeze_reading_copies
@@ -215,6 +216,11 @@ def create_material_app(settings, agent=run_agent):
             try:
                 touch(execution_slot=slot, recent_action="已取得执行通道")
                 async with asyncio.timeout(7200):
+                    if job.get("material_pipeline") == material_parse.PIPELINE:
+                        touch(stage="parsing", recent_action="正在提取附件内容")
+                        await run_material_io(material_parse.parse_job, folder, job)
+                        touch(status="completed", stage="completed", documents_completed=1, recent_action="解析结果已保存")
+                        continue
                     if job.get("material_pipeline") != PATENT_PIPELINE:
                         await prepare_markdown_readings(settings, folder, job, touch, agent)
                     if job.get("material_pipeline") == PATENT_PIPELINE:
@@ -289,6 +295,10 @@ def create_material_app(settings, agent=run_agent):
 
     @app.middleware("http")
     async def authenticate(request, call_next):
+        if request.url.path == material_parse.PREFIX or request.url.path.startswith(material_parse.PREFIX + '/'):
+            if not material_parse.internal_authorized(request, root):
+                return JSONResponse({'error':{'code':'UNAUTHORIZED','message':'需要本机内部调用凭据。'}},status_code=401)
+            return await call_next(request)
         expected = "Bearer " + settings.service_token.get_secret_value()
         if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected.encode()):
             return JSONResponse({"error": {"code": "UNAUTHORIZED", "message": "材料 Worker 令牌无效。"}}, status_code=401)
@@ -343,7 +353,10 @@ def create_material_app(settings, agent=run_agent):
     def lookup(task_id):
         if not TASK_ID.fullmatch(task_id):
             raise JobError("NOT_FOUND", "任务编号无效。", 404)
-        return app.state.store.get(task_id)
+        job = app.state.store.get(task_id)
+        if job.get('material_pipeline') == material_parse.PIPELINE:
+            raise JobError('NOT_FOUND', '任务不存在。', 404)
+        return job
 
     @app.get("/v1/material-tasks/{task_id}")
     async def status(task_id: str):
@@ -357,6 +370,7 @@ def create_material_app(settings, agent=run_agent):
             value.setdefault("error", {"code": "RESULT_NOT_READY", "message": "当前任务尚无可交付结果。"})
             return JSONResponse(value, status_code=409)
         return FileResponse(root / "tasks" / task_id / "result.json", media_type="application/json")
+    material_parse.install_parser(app, settings, root, MAX_INPUT)
     return app
 
 
