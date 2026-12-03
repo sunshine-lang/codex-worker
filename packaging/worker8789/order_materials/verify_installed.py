@@ -51,8 +51,8 @@ def main():
                     )
                 )
             )
-            if ok:
-                print("8789 ready: project FIFO, same thread, resume/replace, order-materials/1")
+            if ok and isinstance(get("/v1/chat/files?project_id=verify8789&workspace_id=verify8789").get("files"), list):
+                print(f"8789 ready: project FIFO, same thread, resume/replace, order-materials/1 and Chat files; source {baseline}")
                 return
             last = "capability mismatch"
         except (URLError, OSError, ValueError) as exc:

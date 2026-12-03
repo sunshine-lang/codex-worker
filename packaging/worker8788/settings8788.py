@@ -1,7 +1,7 @@
 """Local administrator-only configuration controller. Never exposes an HTTP settings endpoint."""
 from pathlib import Path
 import argparse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import datetime
 import json
 import re
@@ -42,12 +42,25 @@ def replace_config(text,model,effort):
     return updated
 
 
+def chat_busy(db):
+    # A guarded stop can take the write lock before ChatStore initializes its schema.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+        return False
+    return db.execute("SELECT 1 FROM runs WHERE status NOT IN ('completed','failed') LIMIT 1").fetchone() is not None
+
+
 def assert_idle(data=DATA):
     for table in ('tasks','jobs'):
         with sqlite3.connect((data/(table+'.sqlite3')).as_uri()+'?mode=ro',uri=True) as db:
             terminal = TERMINAL | {'stopped'} if table == 'tasks' else TERMINAL
             if any(n and status not in terminal for status,n in db.execute('select status,count(*) from '+table+' group by status')):
                 raise ValueError('当前仍有未完成任务。请等待整单结束后再应用；本次未更改配置。')
+
+    chat = data / 'chat.sqlite3'
+    if chat.exists():
+        with closing(sqlite3.connect(chat.as_uri()+'?mode=ro', uri=True)) as db:
+            if chat_busy(db):
+                raise ValueError('当前仍有未完成的 Chat 任务，请等待聊天结束。')
 
 
 def replace_trial(text,channels):
@@ -141,22 +154,34 @@ def tasks_can_run(db):
     return False
 
 
-def desktop_stop():
-    # Called with the launch lock held. Finish accepted orders before taking the
-    # final write locks, so a submission cannot slip between the check and stop.
-    marker = DATA / '.desktop-stopped'
-    while True:
-        with ExitStack() as locks:
-            for table in ('tasks', 'jobs'):
-                uri = (DATA / (table + '.sqlite3')).as_uri() + '?mode=rw'
-                db = locks.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=10)))
-                db.execute('BEGIN IMMEDIATE')
-                busy = tasks_can_run(db) if table == 'tasks' else any(
-                    status not in TERMINAL for status, in db.execute('SELECT DISTINCT status FROM jobs'))
-                if busy:
-                    break
+@contextmanager
+def desktop_stop_window(data):
+    # Keep all three write locks until the caller has marked and stopped the service.
+    with ExitStack() as locks:
+        for table in ('tasks', 'jobs', 'chat'):
+            mode = 'rwc' if table == 'chat' else 'rw'
+            uri = (data / (table + '.sqlite3')).as_uri() + '?mode=' + mode
+            db = locks.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=10)))
+            db.execute('BEGIN IMMEDIATE')
+            if table == 'tasks':
+                busy = tasks_can_run(db)
+            elif table == 'jobs':
+                busy = any(status not in TERMINAL for status, in db.execute('SELECT DISTINCT status FROM jobs'))
             else:
-                marker.touch()
+                busy = chat_busy(db)
+            if busy:
+                break
+        else:
+            yield True
+            return
+    yield False
+
+
+def desktop_stop():
+    while True:
+        with desktop_stop_window(DATA) as idle:
+            if idle:
+                (DATA / '.desktop-stopped').touch()
                 if (DATA / 'serve.process.json').exists():
                     stop_owned()
                 return

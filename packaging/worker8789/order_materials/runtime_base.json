@@ -1,6 +1,14 @@
 {
-  "commit": "c3e9fe82877dc445f90e9640b3278d08d7ab1ad7",
+  "commit": "d231bbb0efc61238c0777896ca173466d6a21927",
   "files": {
+    "app.py": {
+      "before": "61dffbb59cd98a073fd020e65153d86c6de8257f5670dd14474f3fca5303696c",
+      "after": "6e927101213bae222f5250f42cdaa025c751d221afa724da9d71d078b2b5b93e"
+    },
+    "app_server_pool.py": {
+      "before": "3bd480fdad082eb145c7bfccc4a1077eac69740b1703ce2f13d79e01e2bfe7f5",
+      "after": "d4fc2a3a795f532bf43dcc2e12688928c9dd408c587e2035462226404a78619d"
+    },
     "app_server_runner.py": {
       "before": "511d81937fdbeb9109d36be8df256f07a5945b89d913242b0f65b16e3330288a",
       "after": "b8403dd73c6771d9c9c072299b09a315cc523451bfdb1ba6bdcb9dc43448eddd"
@@ -13,9 +21,29 @@
       "before": "f3df4d929855bdb1f6d9e8a05272bca5e4abd323fdeb05a27f9f352e55782fce",
       "after": "1949b1b42c9d0301f31dfb8e90934159f590a8109fdc6f3ae69db8c5f757c526"
     },
+    "chat_api.py": {
+      "before": "25dca325266e0c0ff8507d51c0f190d749580708ec1096bf6629c2b6ee6245a4",
+      "after": "9c664ba27a144fd7153f0aed4de804b65f0d084cb884c8d2e0f307b45d875c04"
+    },
+    "chat_contract.py": {
+      "before": "c34f6c49c5e5957693dd5061e2d5b217df3cad21d0cdfc8d2fe07056f5a4794c",
+      "after": "c34f6c49c5e5957693dd5061e2d5b217df3cad21d0cdfc8d2fe07056f5a4794c"
+    },
+    "chat_files.py": {
+      "before": "6fde3df46a43f7a963538b09c603df3497244c15a85f017c742ff4462f4e339c",
+      "after": "d135a34459da135d2fbed192a93ac76fcd371e50b02236a0cec9a0e068976589"
+    },
+    "chat_langflow.py": {
+      "before": "31bd58b05762b0b7d8a6a27bf32ac6fcdf7c2b022866927e90fbaa36872f0fac",
+      "after": "2afe690f3ed2a5578dbdf1497820c2c564c73881419e73ada25c9d735b4e2e05"
+    },
+    "chat_runner.py": {
+      "before": "5b535bf81bc3b8b0461c9c32b7938654b6d8688ec846b5b7e5b4abd66b116325",
+      "after": "5b535bf81bc3b8b0461c9c32b7938654b6d8688ec846b5b7e5b4abd66b116325"
+    },
     "config.py": {
-      "before": "95103f86a84dc8e95fd264b327ddf703451e93b63cb0ce99d18e5ac4761599a9",
-      "after": "5a6c40ba9be95a7e1e84b1c221cb66c5552176d1719efa80f7d84050975ef54a"
+      "before": "4c73598216b10b5e534c0a822993fb0508228e8e86ffec8f9b459703aa0e33fc",
+      "after": "a99d9a72e42e27e0a21c21b4405a373fcc80bdf02e99fbe457b6fa4961737e69"
     },
     "project_activity.py": {
       "before": "805989b0a9610d08042503083ada28689144d9e49ad08b77b51e0a1e8dbeb4a1",
@@ -50,8 +78,8 @@
       "after": "772b5d3d806816db6e83258760986285e151bdb6090ca534c020b5ce18b1255f"
     },
     "translation_tasks.py": {
-      "before": "36a3d80d562a6c354a2ed5e7d942c2fbe1b414df47159623b4876923566f8691",
-      "after": "9ea7190cab18dc35cd2cf65a0bafe834c1663982ef53de601c9f6e5e400e4023"
+      "before": "ee3e9ef9cb3bd17479fe8e3fb795535b14f576a9a96ae09942295dfc269f6cb0",
+      "after": "2a2590c37d649486328e3e6ed03c5f1c7144d538b4350d8fe36f8ed707996bed"
     },
     "worker.py": {
       "before": "3bf01a0207333934cff8e811be7dfcf8e5a195df008d2e9ba9daa85c46259e9c",

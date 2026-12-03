@@ -49,10 +49,42 @@ def controller(tmp_path,monkeypatch):
         'ready':True,'configured_provider':'openai','configured_model':'before','configured_reasoning_effort':'high','max_concurrent_jobs':8,
         'task_batch_concurrency':1,'project_context_enabled':True,'independent_app_server_processes':8,
         'app_server_generations':{str(i):1 for i in range(8)}}
+    module.real_assert_idle = module.assert_idle
     module.assert_idle=lambda:None
     module.command=lambda *a,**k:SimpleNamespace(returncode=0,stdout='<Task><Settings><Enabled>true</Enabled></Settings></Task>')
     module.stop_owned=lambda:None
     return module
+
+
+def test_chat_drains_before_desktop_stop_and_settings_changes(controller, tmp_path):
+    for name in ('tasks', 'jobs'):
+        with sqlite3.connect(tmp_path / (name + '.sqlite3')) as db:
+            db.execute(f'CREATE TABLE {name} (task_id TEXT, status TEXT, record TEXT)')
+    controller.real_assert_idle(tmp_path)
+    chat = tmp_path / 'chat.sqlite3'
+    with controller.desktop_stop_window(tmp_path) as idle:
+        assert idle
+    with sqlite3.connect(chat) as db:
+        db.execute('CREATE TABLE runs(status TEXT NOT NULL)')
+        db.execute("INSERT INTO runs VALUES ('queued')")
+        db.commit()
+        for status in ('queued', 'running'):
+            db.execute('UPDATE runs SET status=?', (status,))
+            db.commit()
+            with pytest.raises(ValueError, match='Chat'):
+                controller.real_assert_idle(tmp_path)
+            with controller.desktop_stop_window(tmp_path) as idle:
+                assert not idle
+        db.execute("UPDATE runs SET status='completed'")
+        db.commit()
+        controller.real_assert_idle(tmp_path)
+        with controller.desktop_stop_window(tmp_path) as idle:
+            assert idle
+            db.execute('PRAGMA busy_timeout=0')
+            with pytest.raises(sqlite3.OperationalError, match='locked'):
+                db.execute("INSERT INTO runs VALUES ('queued')")
+        controller.desktop_stop()
+        assert (tmp_path / '.desktop-stopped').exists()
 
 
 def test_config_preserves_provider_and_permissions(controller):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from starlette.datastructures import UploadFile
 from .build_8789 import BASELINE_COMMIT as BASELINE_COMMIT
-from .common import JobError, ROLES, contained_file
+from .common import JobError, ROLES, canonical, contained_file, digest
 from .materials import (
     MATERIALS_CONTRACT,
     MAX_REFERENCES,
@@ -16,6 +16,7 @@ from .materials import (
     MAX_TOTAL_BYTES,
     material_filename,
     materials_digest,
+    parse_materials_json,
 )
 
 
@@ -114,6 +115,39 @@ def guide_entries(manifest):
     if order_has_materials(manifest):
         return [(k, manifest[k]) for k in sorted(manifest) if k.startswith("ref_")]
     return [(k, manifest[k]) for k in ("project_style", "general_style")]
+
+
+def chat_order_materials(data_root, owner, task, guides, styles):
+    """Submit confirmed 8789 materials; a Chat prompt draft is never an active default."""
+    try:
+        if task is None:
+            workspace = digest(canonical(list(owner)))
+            file = data_root / "chat-workspaces" / workspace / "translation-materials.json"
+            if not file.is_file():
+                raise JobError("CHAT_MATERIALS_REQUIRED", "请为当前 8789 工作区配置已确认的翻译资料，或关联已有翻译订单。", 422)
+            file = contained_file(data_root.resolve(), file)
+            if file.stat().st_size > 2 * MAX_TOTAL_BYTES:
+                raise ValueError("默认资料超过 8789 随单资料限制。")
+            bundle = parse_materials_json(file.read_text(encoding="utf-8-sig"))
+        else:
+            inputs = task["inputs"]
+            bundle = {
+                "prompt_file": {"filename": inputs["prompt_file"].get("display_name", "prompt.md"),
+                                "content": guides["prompt"]},
+                "reference_files": [
+                    {"filename": entry.get("display_name", role + ".md"),
+                     "content": guides[entry.get("display_name", role)]}
+                    for role, entry in guide_entries(inputs)
+                ],
+            }
+        references = {material_filename(item["filename"]): item for item in bundle["reference_files"]}
+        for role, content in styles.items():
+            filename = role + ".md"
+            references[material_filename(filename)] = {"filename": filename, "content": content}
+        bundle["reference_files"] = list(references.values())
+        return parse_materials_json(canonical(bundle).decode("utf-8"))
+    except (OSError, KeyError, ValueError):
+        raise JobError("CHAT_MATERIALS_INVALID", "8789 随单资料不可读、格式有误或超出限制。", 422) from None
 
 
 def index_for(manifest):

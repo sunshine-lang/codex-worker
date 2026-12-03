@@ -4,10 +4,11 @@ import json
 import os
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 import re
 import tomllib
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, field_validator, model_validator
 
 from .common import JobError
 
@@ -26,7 +27,7 @@ def provider_env_names(config: dict) -> set[str]:
         if isinstance(provider, dict):
             names.add(provider.get('env_key', ''))
             names.update(provider.get('env_http_headers', {}).values())
-    reserved = {'CODEX_WORKER_SERVICE_TOKEN', 'CODEX_HOME', 'PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP',
+    reserved = {'CODEX_WORKER_SERVICE_TOKEN', 'CODEX_WORKER_CHAT_LANGFLOW_API_KEY', 'CODEX_HOME', 'PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP',
                 'TMPDIR', 'SYSTEMROOT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PYTHONPATH', 'PYTHONHOME'}
     return {name for name in names if isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)
             and name.upper() not in reserved}
@@ -46,6 +47,28 @@ class Options(BaseModel):
     timeout_seconds: int = Field(default=1800, ge=60, le=7200)
 
 
+class ChatFlow(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    flow_id: UUID
+    output_component: str = Field(min_length=1, max_length=128)
+    input_component: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class ChatLangflow(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    base_url: HttpUrl
+    term_extraction: ChatFlow | None = None
+    term_filtering: ChatFlow | None = None
+    translation_flow_id: UUID | None = None
+
+    @field_validator('base_url')
+    @classmethod
+    def origin_only(cls, value):
+        if value.username or value.password or value.path not in (None, '/') or value.query or value.fragment:
+            raise ValueError('Langflow base_url must be the server origin')
+        return value
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     data_root: Path
@@ -56,6 +79,8 @@ class Settings(BaseModel):
     doc_converter: Path
     tool_read_roots: list[Path] = Field(default_factory=list)
     service_token: SecretStr
+    chat_langflow: ChatLangflow | None = None
+    chat_langflow_api_key: SecretStr | None = Field(default=None, exclude=True)
     provider_env: dict[str, SecretStr] = Field(default_factory=dict, exclude=True)
     authentication_mode: Literal["server_codex", "chatgpt", "codex_auto"] = "server_codex"
     protected_read_roots: list[Path] = Field(default_factory=list)
@@ -107,6 +132,8 @@ class Settings(BaseModel):
 
     def secret_values(self):
         secrets = [self.service_token.get_secret_value(), *(v.get_secret_value() for v in self.provider_env.values())]
+        if self.chat_langflow_api_key:
+            secrets.append(self.chat_langflow_api_key.get_secret_value())
         secrets.extend(credential_values(read_codex_config(self.codex_home)))
         try:
             secrets.extend(credential_values(json.loads((self.codex_home / 'auth.json').read_text(encoding='utf-8-sig'))))
@@ -117,7 +144,7 @@ class Settings(BaseModel):
 
 def load_settings(path: Path, credentials_file: Path | None = None) -> Settings:
     values = json.loads(path.read_text(encoding="utf-8-sig"))
-    if {"service_token", "openrouter_api_key", "provider_env"} & values.keys():
+    if {"service_token", "openrouter_api_key", "provider_env", "chat_langflow_api_key"} & values.keys():
         raise ValueError("Secrets must be provided through environment variables, not config JSON")
     values.pop('models', None)  # A 0.1 deployment may retain this obsolete field; Codex now owns model selection.
     home = Path(values.get('codex_home') or os.environ.get('CODEX_HOME') or Path.home() / '.codex')
@@ -129,9 +156,11 @@ def load_settings(path: Path, credentials_file: Path | None = None) -> Settings:
         private_root = (Path(values['data_root']) / 'private').resolve(strict=True)
         credentials_file = contained_file(private_root, credentials_file.absolute())
         credentials = json.loads(credentials_file.read_text(encoding='utf-8-sig'))
-        if set(credentials) - {'CODEX_WORKER_SERVICE_TOKEN', *env_names}:
+        if set(credentials) - {'CODEX_WORKER_SERVICE_TOKEN', 'CODEX_WORKER_CHAT_LANGFLOW_API_KEY', *env_names}:
             raise ValueError('credentials file contains names not used by the configured Codex provider')
     values["service_token"] = credentials.get("CODEX_WORKER_SERVICE_TOKEN", "")
+    values["chat_langflow_api_key"] = os.environ.get(
+        "CODEX_WORKER_CHAT_LANGFLOW_API_KEY", credentials.get("CODEX_WORKER_CHAT_LANGFLOW_API_KEY"))
     values['provider_env'] = {name: os.environ.get(name, credentials.get(name)) for name in env_names
                               if os.environ.get(name, credentials.get(name))}
     return Settings.model_validate(values)

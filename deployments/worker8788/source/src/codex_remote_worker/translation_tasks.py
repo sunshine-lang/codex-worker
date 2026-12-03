@@ -40,7 +40,7 @@ class BatchPolicy:
             raise ValueError('Invalid server batch policy')
 
 
-def plan_request(original, policy, *, tm_policy=None, language_mode=None):
+def plan_request(original, policy, *, tm_policy=None, language_mode=None, review_exact_tm=False):
     if language_mode not in (None, PER_SEGMENT):
         raise JobError('INVALID_LANGUAGE_MODE', '未知的订单语言模式。')
     project = isinstance(original, dict) and 'source_text' not in original and ('segments' in original or 'project_name' in original)
@@ -83,7 +83,7 @@ def plan_request(original, policy, *, tm_policy=None, language_mode=None):
         try:
             if tm_policy == CONTEXTUAL_TM:
                 row['tm_list'] = contextual_candidates(row)
-                selection = contextual_auto(row)
+                selection = None if review_exact_tm else contextual_auto(row)
                 if selection:
                     terms = [{'source': t.get('source_surface') or t['source_text'], 'target': t['target_text']}
                              for t in row['tb_list'] if t.get('enabled') is not False]
@@ -165,6 +165,12 @@ class TaskStore:
         with self.lock:
             row = self.db.execute('SELECT record FROM tasks WHERE request_key=?', (key,)).fetchone()
             return load_json(row[0]) if row else None
+
+    def has_project(self, name):
+        with self.lock:
+            row = self.db.execute("SELECT 1 FROM tasks WHERE trim(json_extract(record,'$.project_name'))=?"
+                                  " AND json_extract(record,'$.project_id') IS NOT NULL LIMIT 1", (name,)).fetchone()
+        return row is not None
 
     def _bind_project_name(self, name, supplied_id):
         """Called inside the same write transaction as accepting the order and advancing its head."""
@@ -384,7 +390,10 @@ class TaskManager:
             raise JobError('INVALID_TASK_INPUT', '输入不是有效 UTF-8 JSON。') from exc
         if tm_policy is not None and (tm_policy != CONTEXTUAL_TM or not self.settings.continuous_project_session):
             raise JobError('TM_POLICY_UNAVAILABLE', '按语境处理 TM 需要支持该策略的整单会话 Worker。')
-        plan = plan_request(original, self.policy, tm_policy=tm_policy, language_mode=language_mode)
+        plan = plan_request(
+            original, self.policy, tm_policy=tm_policy, language_mode=language_mode,
+            review_exact_tm=self.settings.port == 8788,
+        )
         policy_fields = {k: plan[k] for k in ('tm_policy', 'language_mode') if k in plan}
         if replaces_task_id:
             if self.settings.port != 8788 or not self.settings.continuous_project_session or not plan['project']:

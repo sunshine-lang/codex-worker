@@ -45,6 +45,9 @@ $pwsh = (Get-Process -Id $PID).Path
 $instanceConfig = Join-Path $root 'config.trial.json'
 if (!(Test-Path -LiteralPath $instanceConfig)) {
     $cfg = Get-Content -Raw -LiteralPath (Join-Path $base 'config.local.json') | ConvertFrom-Json -AsHashtable
+    # Chat connections and their credentials are provisioned for the development instance.
+    $cfg.Remove('chat_langflow')
+    $cfg.Remove('chat_langflow_api_key')
     $production = Get-Content -Raw -LiteralPath (Join-Path $prodRoot 'config.trial.json') | ConvertFrom-Json
     $cfg.protected_read_roots = @($cfg.protected_read_roots | Where-Object {$_}) + @($cfg.data_root,$cfg.codex_home,$production.data_root,$prodRoot)
     $cfg.data_root = $data

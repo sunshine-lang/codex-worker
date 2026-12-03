@@ -104,7 +104,11 @@ class ChoiceRpc(ProjectRpc):
         for key in session.pending:
             row = session.records[int(key)]
             action, candidate_id = 'retranslate', ''
-            if row['segment_id'] == 'state':
+            if row['segment_id'] == 'button':
+                payload, _ = json.JSONDecoder().raw_decode(params['input'][0]['text'])
+                assert payload['guides']['project_style'] == 'Translate the Open menu button as 开启.'
+                action, candidate_id, target = 'adapt', row['tm_list'][0]['candidate_id'], '开启'
+            elif row['segment_id'] == 'state':
                 action, candidate_id, target = 'adapt', row['tm_list'][0]['candidate_id'], '已打开'
             elif row['segment_id'] == 'field':
                 chosen = next(r for r in row['tm_list'] if r['id'] == 'label')
@@ -124,7 +128,7 @@ class ChoiceRpc(ProjectRpc):
 
 @pytest.mark.parametrize('reverse', [False, True])
 def test_contextual_order_publishes_bound_decisions(settings, monkeypatch, project_markdown_runtime, reverse):
-    settings = settings.model_copy(update={'project_context_enabled': True, 'continuous_project_session': True})
+    settings = settings.model_copy(update={'port': 8788, 'project_context_enabled': True, 'continuous_project_session': True})
     settings.doc_converter.write_bytes(b'Markdown fixture')
     monkeypatch.setattr(TextAppServerRunner, 'baseline_ready', lambda _: {
         'ready': True, 'service_version': 'fixture', 'codex_version': 'fixture', 'tools': {}})
@@ -133,6 +137,8 @@ def test_contextual_order_publishes_bound_decisions(settings, monkeypatch, proje
     data = order()
     if reverse:
         data['segments'][2]['tm_list'].reverse()
+    files = uploads(data)
+    files['project_style'] = ('style.md', 'Translate the Open menu button as 开启.'.encode(), 'text/plain')
 
     async def exercise():
         app = create_app(settings, runner=runner)
@@ -141,26 +147,29 @@ def test_contextual_order_publishes_bound_decisions(settings, monkeypatch, proje
             assert CONTEXTUAL_TM in (await client.get('/v1/tasks/capabilities')).json()['tm_policies']
             path = '/v1/tasks'
             options = {'options': json.dumps({'tm_policy': CONTEXTUAL_TM})}
-            response = await client.post(path, files=uploads(data), data=options)
+            response = await client.post(path, files=files, data=options)
             assert response.status_code == 202, response.text
-            assert response.json()['tm_policy'] == CONTEXTUAL_TM
-            task_id = response.json()['task_id']
-            assert (await client.post(path, files=uploads(data), data=options)).json()['task_id'] == task_id
-            assert (await client.post(path, files=uploads(data), data={'options': '{}'})).status_code == 409
+            accepted = response.json()
+            assert accepted['tm_policy'] == CONTEXTUAL_TM
+            assert accepted['progress']['model_required_segments'] == 5
+            task_id = accepted['task_id']
+            assert (await client.post(path, files=files, data=options)).json()['task_id'] == task_id
+            assert (await client.post(path, files=files, data={'options': '{}'})).status_code == 409
             final = await wait_for_task(client, task_id)
             assert final['status'] == 'completed', final
             manifest = (await client.get(f'{path}/{task_id}/batches')).json()
-            assert manifest['tm_reused_row_ids'] == ['0']
+            assert manifest['tm_reused_row_ids'] == []
             result = (await client.get(final['result_path'])).json()
             targets = [r['target_text'] for r in result['segments']]
-            assert targets == ['打开', '已打开', 'DD 修订版', '复位 CPU。', '关闭门。']
+            assert targets == ['开启', '已打开', 'DD 修订版', '复位 CPU。', '关闭门。']
             decisions = manifest['tm_decisions']
+            assert decisions['0']['actor'] == 'agent' and decisions['0']['action'] == 'adapt'
             assert decisions['2']['upstream_id'] == 'label'
             assert decisions['2']['enabled_tm_index'] == (0 if reverse else 1)
             assert final['tm_decisions_sha256'] == digest(canonical(decisions))
-            assert verify_tm_report(data['segments'], targets, decisions, {'0'}) == final['tm_summary'] == {
-                'direct_reused': 1, 'agent_reused': 1, 'agent_adapted': 1, 'agent_retranslated': 1}
-            assert final['progress']['model_required_segments'] == 4 and final['progress']['finished_segments'] == 5
+            assert verify_tm_report(data['segments'], targets, decisions, set()) == final['tm_summary'] == {
+                'direct_reused': 0, 'agent_reused': 1, 'agent_adapted': 2, 'agent_retranslated': 1}
+            assert final['self_review_status'] == 'completed' and final['progress']['finished_segments'] == 5
             assert runner.rpc.threads == 1 and runner.rpc.turns == 1
             session = runner.project_session
             assert ProjectSession(settings, session.root).values == session.values
@@ -171,5 +180,5 @@ def test_contextual_order_publishes_bound_decisions(settings, monkeypatch, proje
             tampered = copy.deepcopy(decisions)
             tampered['2']['candidate_id'] = decisions['0']['candidate_id']
             with pytest.raises(ValueError, match='TM_DECISION_INVALID'):
-                verify_tm_report(data['segments'], targets, tampered, {'0'})
+                verify_tm_report(data['segments'], targets, tampered, set())
     asyncio.run(exercise())

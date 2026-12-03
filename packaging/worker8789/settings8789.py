@@ -1,5 +1,6 @@
 """Local 8789 service status and maintenance helpers."""
 import argparse
+from contextlib import ExitStack, closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -9,11 +10,26 @@ DATA=Path(r'C:\CodexWorkerData-AppServer-8789')
 TERMINAL={'completed','needs_review','failed','cancelled','interrupted','stopped'}
 
 
+@contextmanager
+def idle_window(data=DATA):
+    # The maintenance marker blocks new work; hold the writers until the process has stopped.
+    with ExitStack() as locks:
+        for name, table in (('tasks', 'tasks'), ('jobs', 'jobs'), ('chat', 'runs')):
+            mode = 'rwc' if name == 'chat' else 'rw'
+            uri = (data / (name + '.sqlite3')).as_uri() + '?mode=' + mode
+            db = locks.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=10)))
+            db.execute('BEGIN IMMEDIATE')
+            if name == 'chat' and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+                continue  # First upgrade from a pre-Chat installation.
+            terminal = {'completed', 'failed'} if name == 'chat' else TERMINAL
+            if any(status not in terminal for status, in db.execute('SELECT DISTINCT status FROM ' + table)):
+                raise ValueError('8789 仍有未完成的任务或 Chat，请稍后更新。')
+        yield
+
+
 def assert_idle(data=DATA):
-    for table in ('tasks','jobs'):
-        with sqlite3.connect((data/(table+'.sqlite3')).as_uri()+'?mode=ro',uri=True) as db:
-            if any(n and status not in TERMINAL for status,n in db.execute('select status,count(*) from '+table+' group by status')):
-                raise ValueError('当前仍有未完成任务。请等待整单结束后再应用；本次未更改配置。')
+    with idle_window(data):
+        pass
 
 
 def key():

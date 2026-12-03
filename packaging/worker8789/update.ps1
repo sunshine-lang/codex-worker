@@ -11,13 +11,14 @@ if ($config.port -ne 8789 -or $config.data_root -ne $data -or
 function Switch-DevPackage([string]$Incoming, [string]$Previous) {
     $marker = Join-Path $data '.maintenance.json'
     $package = Join-Path $root 'src\codex_remote_worker'
-    # CreateNew serializes updaters and blocks new tasks. Recheck both stores under the launch lock.
+    # CreateNew serializes updaters and blocks intake. Hold task, job and Chat writers until stop.
     [IO.File]::Open($marker,'CreateNew','Write','None').Dispose()
     try {
         Disable-ScheduledTask -TaskName $recovery | Out-Null
         $lock = [IO.File]::Open((Join-Path $data '.launch-control.lock'),'OpenOrCreate','ReadWrite','None')
         try {
-            & $python -B -c "import sys; sys.path.insert(0, sys.argv[1]); import settings8789 as w; w.assert_idle(); w.stop_owned()" $PSScriptRoot
+            & $python -B -c "import sys; sys.path.insert(0, sys.argv[1]); import settings8789 as w
+with w.idle_window(): w.stop_owned()" $PSScriptRoot
             if ($LASTEXITCODE -ne 0) { throw 'No idle 8789 shutdown confirmation; current runtime retained.' }
             if (Get-NetTCPConnection -LocalPort 8789 -State Listen -ErrorAction SilentlyContinue) { throw '8789 still has a listener.' }
             [IO.Directory]::Move($package,$Previous)
