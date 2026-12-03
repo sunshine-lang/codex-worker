@@ -15,6 +15,14 @@ CONTRACT_HEADING = "# 上游契约与模型任务字段"
 CORE_HEADING = "# 翻译核心准则（CORE TRANSLATION RULES）"
 HEADING_LINE = re.compile(r"^ {0,3}(#[ \t]+[^\n]+?)[ \t]*$", re.MULTILINE)
 TB_TM_RULES = (
+    "- **术语库（TB）**　当前句段的每一条生效术语都必须在译文正文中使用指定译法，无论匹配率高低或是否提供匹配率。"
+    "交付前逐条对照，发现漏用或错用时修正译文。",
+    "- **翻译记忆（TM）**　当前句段匹配率为 100% 的候选译文应重点参考。核对句意、上下文、生效术语和客户修订，"
+    "吻合时可复用。与生效术语冲突时，按术语的指定译法修正或重译。",
+)
+# A draft can quote a previously issued Prompt. Replace only the exact published bullets in the core section.
+_PUBLISHED_TB_TM_RULES = (
+    *TB_TM_RULES,
     "- **术语库（TB）**　当前句段中，所有已生效且匹配率为 100% 的术语都必须采用指定译法，交付前逐项核对。"
     "上游明确指定为必用的术语，即使未提供匹配率，也必须遵从。",
     "- **翻译记忆（TM）**　匹配率为 100% 的生效候选译文应重点参考。核对本句含义、上下文、生效术语和客户修订，"
@@ -22,7 +30,7 @@ TB_TM_RULES = (
 )
 TB_TM_GUIDANCE = (
     "服务会在「翻译核心准则」开头统一写入以下通则。正文只补充本单的具体术语、适用场景和纠错实例。"
-    "材料中要求无条件照抄 100% TM 等与通则冲突的说法，应标明出处和冲突点供确认。\n"
+    "材料若按匹配率筛除生效术语，或要求无条件照抄 100% TM，按以下通则编写翻译要求，并标明材料中的冲突及出处。\n"
     + "\n".join(TB_TM_RULES)
 )
 PROMPT_SECTIONS = {
@@ -142,7 +150,7 @@ def finalize_translation_prompt(prompt, docs, *, text_only=False):
             if in_core:
                 insertion = len(output) + 1
                 newline = "\r\n" if raw.endswith("\r\n") else "\n"
-        if in_core and visible.rstrip() in TB_TM_RULES:
+        if in_core and visible.rstrip() in _PUBLISHED_TB_TM_RULES:
             continue
         output.append(raw)
     if insertion is None:

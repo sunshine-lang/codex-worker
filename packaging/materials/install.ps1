@@ -93,11 +93,10 @@ Get-ChildItem -LiteralPath "$snapshot\source\src\codex_remote_worker" -Filter '*
     Copy-Item -Destination $package.FullName -Force
 $desktop = New-Item -Force -ItemType Directory -Path "$root\desktop"
 # Reuse the registered-package activation and service-account launcher used by 8789.
-$launch = [IO.File]::ReadAllText("$snapshot\runtime\launch-packaged-user.ps1").Replace('C:\CodexRemoteWorker-AppServer-8788',$root)
-[IO.File]::WriteAllText("$root\launch-packaged-user.ps1",$launch)
-$start = [IO.File]::ReadAllText("$repo\packaging\worker8789\start-worker.ps1")
-$start = $start.Replace('C:\CodexRemoteWorker-AppServer-8789',$root).Replace('C:\CodexWorkerData-AppServer-8789',$data).Replace('8789',[string]$port)
-[IO.File]::WriteAllText("$desktop\start-worker.ps1",$start)
+. (Join-Path $PSScriptRoot '..\worker-profile-guard.ps1')
+Install-WorkerProfileGuard
+Copy-Item -LiteralPath "$PSScriptRoot\launch-packaged-user.ps1" -Destination "$root\launch-packaged-user.ps1" -Force
+Copy-Item -LiteralPath "$PSScriptRoot\start-worker.ps1" -Destination "$desktop\start-worker.ps1" -Force
 Copy-Item -LiteralPath "$PSScriptRoot\packaged-background.py" -Destination "$root\packaged-background.py" -Force
 $ruleName = "Codex-Materials-$port"
 $rules = @(Get-NetFirewallRule -Name @('Codex-Materials-8790', $ruleName) -ErrorAction SilentlyContinue)

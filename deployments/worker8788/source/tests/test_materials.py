@@ -2,7 +2,9 @@ import asyncio
 import base64
 import io
 import json
+import os
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -357,6 +359,24 @@ def test_email_link_with_embedded_fallback_keeps_original_picture(tmp_path):
     assert source.read_bytes() == before
     assert "data:image/png;base64," in standalone_markdown(target)
     assert "assets/media" not in standalone_markdown(target)
+
+
+def test_material_tools_do_not_open_a_windows_console(tmp_path, monkeypatch):
+    from codex_remote_worker import material_documents, material_references
+
+    flags = []
+
+    def record_command(argv, *, creationflags, **options):
+        flags.append((argv[0], creationflags))
+        return subprocess.CompletedProcess(argv, 0, stdout=b"<p>ok</p>")
+
+    monkeypatch.setattr(subprocess, "run", record_command)
+    monkeypatch.setattr(material_references, "pandoc_executable", lambda: "pandoc")
+    material_documents.run_converter(["soffice.com", "--headless"], tmp_path)
+    assert material_references.resolve_references("ok", []) == "ok"
+
+    expected = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    assert flags == [("soffice.com", expected), ("pandoc", expected)]
 
 
 @pytest.mark.parametrize("label", ["source.doc", "source.unknown"])

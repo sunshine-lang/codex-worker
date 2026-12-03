@@ -21,6 +21,7 @@ from .common import JobError, write_json
 DOCUMENT_TYPES = ("doc", "docx", "xlsx", "pdf", "csv", "txt")
 MAX_PACKAGE = 256 * 1024 * 1024
 MAX_DELIVERY = 96 * 1024 * 1024
+CONVERTER_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 PDF_RENDER_LOCK = threading.Lock()
 MEDIA_URL = re.compile(r'(?P<prefix>!?\[[^\]\n]*\]\(|\bsrc=["\x27])(?P<path>(?:\./)?assets/[^)"\x27\s>]+)')
 PDF_PAGE_IMAGE = re.compile(r"^(?P<prefix>!\[第 \d+ 页原图\]\()(?P<path>assets/page-\d+\.png)(?=\)$)", re.MULTILINE)
@@ -46,7 +47,8 @@ def pandoc_executable():
 
 def run_converter(argv, directory):
     try:
-        result = subprocess.run(argv, cwd=directory, capture_output=True, timeout=120, check=False)
+        result = subprocess.run(argv, cwd=directory, capture_output=True, timeout=120, check=False,
+                                creationflags=CONVERTER_CREATION_FLAGS)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise JobError("CONVERSION_FAILED", "文档转换程序无法运行或超时。") from exc
     if result.returncode:

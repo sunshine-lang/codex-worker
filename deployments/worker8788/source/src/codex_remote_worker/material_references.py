@@ -8,7 +8,7 @@ from urllib.parse import quote, unquote, urlsplit
 from lxml import html
 
 from .common import JobError
-from .material_documents import pandoc_executable
+from .material_documents import CONVERTER_CREATION_FLAGS, pandoc_executable
 
 GUIDES = "# 外部指南文档挂载与优先级说明（KNOWLEDGE BASE GUIDELINES）"
 
@@ -32,9 +32,11 @@ def markdown_link(name):
 def resolve_references(prompt, docs, *, text_only=False):
     # GFM source positions let us edit only real links, never a similar string in a code example.
     try:
-        rendered = subprocess.run([pandoc_executable(), "--sandbox", "-f", "gfm+sourcepos", "-t", "html5",
-                                   "--wrap=none"], input=prompt.encode("utf-8"), capture_output=True,
-                                  check=True, timeout=60).stdout.decode("utf-8")
+        rendered = subprocess.run(
+            [pandoc_executable(), "--sandbox", "-f", "gfm+sourcepos", "-t", "html5", "--wrap=none"],
+            input=prompt.encode("utf-8"), capture_output=True, check=True, timeout=60,
+            creationflags=CONVERTER_CREATION_FLAGS,
+        ).stdout.decode("utf-8")
     except (OSError, subprocess.SubprocessError) as exc:
         raise JobError("REFERENCE_CHECK_FAILED", "无法核对项目 Prompt 的材料链接。") from exc
     root = html.fragment_fromstring(rendered, create_parent="main")
