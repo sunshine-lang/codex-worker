@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from weakref import WeakValueDictionary
 
@@ -18,7 +19,7 @@ from .chat_contract import ChatDraft, ChatRequest, RowPatch, read_answer, read_r
 from .chat_files import FileSession, MIME, ProjectFiles, install_file_routes
 from .chat_langflow import Langflow
 from .chat_runner import ChatContext
-from .common import JobError, canonical, contained_file, digest, file_digest, now
+from .common import JobError, REFERENCE_TEXT_TYPES, canonical, contained_file, digest, file_digest, now, reference_roles
 from .json_delivery import load_json
 
 
@@ -219,6 +220,7 @@ class ChatManager:
         workspace = self.settings.data_root / 'chat-workspaces' / key
         thread_id = None
         guides = {}
+        reference_names = {}
         task = None
         task_id = request.translation_task_id or self.store.bound_task(request)
         if task_id:
@@ -229,12 +231,15 @@ class ChatManager:
             if not thread_id and not file_mode:
                 raise JobError('CHAT_SESSION_UNAVAILABLE', '这笔订单没有可续接的 Codex 翻译会话。', 409)
             workspace = self.settings.data_root / 'project-workspaces' / digest(task['project_id'].encode('utf-8'))
-            if not file_mode:
-                guides = self._saved_guides(task)
+            if not file_mode and not (request.materials and request.materials.prompt_file_path):
+                guides = await asyncio.to_thread(self._saved_guides, task)
+                reference_names = {k: task['inputs'][k].get('original_filename', task['inputs'][k]['filename'])
+                                   for k in reference_roles(task['inputs'])}
         elif self.tasks.store.has_project(request.document.project_name.strip()):
             raise JobError('PROJECT_BINDING_REQUIRED', '此项目已有翻译订单，请提供工作区原翻译 task_id。', 409)
         if request.materials:
             guides.update(await self.langflow.guides(request.materials))
+            reference_names.update({k: Path(path).name for k, path in request.materials.references().items()})
         if file_mode:
             workspace=self.settings.data_root/'chat-file-runs'/run_id
             thread_id=None
@@ -242,7 +247,7 @@ class ChatManager:
             raise JobError('PROJECT_BINDING_INVALID', '项目工作目录不符合隔离要求。', 409)
         (workspace / 'work').mkdir(parents=True, exist_ok=True)
         context = ChatContext(request, guides, project_skills(self.settings, request.project_id),
-                              partial(self.store.note_activity, run_id))
+                              partial(self.store.note_activity, run_id), reference_names=reference_names)
         if file_mode:
             context.files=await asyncio.to_thread(self._file_session,request,task,run_id)
         context.note_scope()
@@ -260,26 +265,31 @@ class ChatManager:
                 data=path.read_bytes()
                 if digest(data)!=entry['sha256']:
                     raise JobError('INPUT_CHANGED','原订单的文件指纹不一致。',409)
-                self.files.intake(owner,filename,data,f"anchor:{task['task_id']}:{role}",task=task['task_id'],role=role)
+                self.files.intake(owner,entry.get('original_filename', filename),data,f"anchor:{task['task_id']}:{role}",task=task['task_id'],role=role)
         heads=self.files.heads(owner)
         references=[self.files.file(owner,f) for f in request.attachments]
         return FileSession(self.settings,self.files,owner,[*heads,*references],request.attachments,run_id)
 
     def _saved_guides(self, task):
-        from .task_tools import TaskTools
+        from .task_tools import TaskTools, read_reference_text
 
         root = self.tasks.root / task['task_id']
         guides = {}
         prepared = None
-        for role in ('prompt_file', 'project_style', 'general_style'):
+        for role in ['prompt_file', *reference_roles(task['inputs'])]:
             try:
                 entry = task['inputs'][role]
                 path = contained_file(root.resolve(), root / 'input' / entry['filename'])
                 if file_digest(path) != entry['sha256']:
                     raise JobError('INPUT_CHANGED', '原订单的资料指纹不一致。', 409)
-                if path.suffix.lower() not in ('.md', '.txt'):
+                if path.suffix.lower() not in REFERENCE_TEXT_TYPES:
                     if prepared is None:
                         child = self.tasks._ended_child(task)
+                        if child is None:
+                            # A rule-only TM order has no child with preprocessed references.
+                            with TemporaryDirectory(dir=self.settings.data_root) as directory:
+                                guides[role] = read_reference_text(path, self.settings.doc_converter, Path(directory)/'convert')
+                            continue
                         prepared = TaskTools(self.settings.data_root / 'jobs' / child['job_id'] / 'work/.worker/manifest.json')
                     path = prepared.path(prepared.meta['styles'][role]['text_path'])
                 guides['prompt' if role == 'prompt_file' else role] = path.read_text(encoding='utf-8-sig')

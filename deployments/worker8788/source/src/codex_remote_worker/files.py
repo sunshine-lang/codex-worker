@@ -7,7 +7,7 @@ import shutil
 import uuid
 from email.message import Message
 
-from .common import (JobError, ROLES, canonical, contained_file, digest, file_digest,
+from .common import (JobError, ROLES, REFERENCE_TEXT_TYPES, REFERENCE_TYPES, is_numbered_reference, canonical, contained_file, digest, file_digest,
                      is_link, name_key, now, safe_name, write_json, atomic_write)
 from .config import Options, Settings
 from .qa import read_source, check_csv
@@ -30,8 +30,7 @@ def new_stage(settings: Settings):
 
 async def receive_files(settings, uploads, stage):
     manifest, seen, total = {}, set(), 0
-    for role in ROLES:
-        upload = uploads[role]
+    for role, upload in uploads.items():
         # Multipart parsers may silently strip a Windows drive/path from filename.
         header = Message()
         header['Content-Disposition'] = upload.headers.get('content-disposition', '')
@@ -39,11 +38,18 @@ async def receive_files(settings, uploads, stage):
         if any(char in raw_name for char in '/\\:'):
             raise JobError('INVALID_FILENAME', '上传文件头包含路径，已拒绝。')
         filename = safe_name(upload.filename or '')
+        original = filename
+        suffix = Path(filename).suffix.lower()
+        numbered = is_numbered_reference(role)
+        if numbered:
+            filename = role + suffix
+            while name_key(filename) in seen:
+                filename = '_' + filename
         key = name_key(filename)
         if key in seen:
             raise JobError('DUPLICATE_FILENAME', '上传资料存在同名文件。')
         seen.add(key)
-        if Path(filename).suffix.lower() not in ROLES[role]:
+        if suffix not in (REFERENCE_TYPES if numbered else ROLES[role]):
             raise JobError('INVALID_FILE_TYPE', '上传文件类型不符合当前字段要求。')
         path = stage / 'input' / filename
         if os.name == 'nt' and len(str(path)) > 240:
@@ -62,6 +68,14 @@ async def receive_files(settings, uploads, stage):
         if not size:
             raise JobError('EMPTY_FILE', '不接受空文件。')
         manifest[role] = {'filename': filename, 'bytes': size, 'sha256': file_digest(path)}
+        if numbered:
+            manifest[role]['original_filename'] = original
+            if suffix in REFERENCE_TEXT_TYPES:
+                try:
+                    if not path.read_text(encoding='utf-8-sig').strip():
+                        raise ValueError('blank')
+                except ValueError:
+                    raise JobError('INVALID_REFERENCE', f'参考文件 {original} 必须是非空 UTF-8 文本。') from None
     prompt = (stage / 'input' / manifest['prompt_file']['filename']).read_bytes()
     try:
         if not prompt.decode('utf-8-sig').strip():

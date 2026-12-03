@@ -15,6 +15,7 @@ import uuid
 
 from .common import TERMINAL, JobError, Redactor, canonical, contained_file, digest, file_digest, now, write_json, accept_directory
 from .config import Options
+from .common import reference_roles
 from .files import new_stage, prepare_record
 from .json_delivery import check_json_result, load_json
 from .runner import codex_config_digest
@@ -479,13 +480,10 @@ class TaskManager:
                 raise JobError('INPUT_CHANGED', '翻译 Prompt 发生变化。')
             if session:
                 shutil.copyfile(prompt_path, stage/'input/prompt_file.md')
-                if task.get('replaces_task_id'):
-                    with (stage/'input/prompt_file.md').open('a', encoding='utf-8') as out:
-                        out.write('\n本单为原位补交的新稿。原订单未交付的草稿作废，以本次原文和术语为准；后续沿用本次最终译法。\n')
             else:
                 (stage/'input/prompt_file.md').write_text(batch_prompt(prompt_path.read_text(encoding='utf-8-sig'), language_mode=plan.get('language_mode')), encoding='utf-8')
             filenames = {'source_file': 'source_file.json', 'prompt_file': 'prompt_file.md'}
-            for role in ('project_style', 'general_style'):
+            for role in reference_roles(task['inputs']):
                 entry = task['inputs'][role]
                 source = contained_file(root.resolve(), root/'input'/entry['filename'])
                 if file_digest(source) != entry['sha256']:
@@ -495,6 +493,8 @@ class TaskManager:
             manifest = {role: {'filename': name, 'bytes': (stage/'input'/name).stat().st_size,
                                'sha256': file_digest(stage/'input'/name)} for role, name in filenames.items()}
             for role, entry in manifest.items():
+                if role in task['inputs'] and 'original_filename' in task['inputs'][role]:
+                    entry['original_filename'] = task['inputs'][role]['original_filename']
                 limit = min(self.settings.max_file_bytes, self.settings.max_prompt_bytes) if role=='prompt_file' else self.settings.max_file_bytes
                 if not 0 < entry['bytes'] <= limit:
                     raise JobError('BATCH_TOO_LARGE', '生成的批次资料超过 Worker 文件限制，请缩短单条原文、参考或 Prompt。')

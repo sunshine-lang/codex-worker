@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError, model_serializer, model_validator
 
-from .common import JobError, canonical
+from .common import JobError, MAX_TASK_FILES, canonical
 from .contextual_tm import same_reference_languages, tm_protected_error, tm_terms_present
 from .json_delivery import load_json
 
@@ -62,8 +62,27 @@ class Scope(Contract):
 
 
 class Materials(Contract):
-    project_style_path: str = Field(min_length=1, max_length=1024)
-    general_style_path: str = Field(min_length=1, max_length=1024)
+    # Omitted new fields must not change the stored fingerprint of older Chat requests.
+    prompt_file_path: str | None = Field(default=None, min_length=1, max_length=1024, exclude_if=lambda v: v is None)
+    reference_file_paths: list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] = Field(
+        default_factory=list, max_length=MAX_TASK_FILES-2, exclude_if=lambda v: not v)
+    project_style_path: str | None = Field(default=None, min_length=1, max_length=1024, exclude_if=lambda v: v is None)
+    general_style_path: str | None = Field(default=None, min_length=1, max_length=1024, exclude_if=lambda v: v is None)
+
+    def references(self):
+        refs = {}
+        if self.project_style_path is not None:
+            refs['project_style'] = self.project_style_path
+        if self.general_style_path is not None:
+            refs['general_style'] = self.general_style_path
+        refs.update((f'reference_{i:04d}', path) for i, path in enumerate(self.reference_file_paths, 1))
+        return refs
+
+    @model_validator(mode='after')
+    def check_references(self):
+        if len(self.reference_file_paths) + bool(self.project_style_path) + bool(self.general_style_path) > MAX_TASK_FILES-2:
+            raise ValueError('参考文件超过整单上传数量上限。')
+        return self
 
 
 class ToolContext(Contract):

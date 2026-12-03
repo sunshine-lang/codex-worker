@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from . import task_tools
-from .common import JobError, canonical, contained_file, digest, file_digest, now, write_json, atomic_write
+from .common import JobError, canonical, contained_file, digest, file_digest, now, write_json, atomic_write, reference_roles
 from .windows import WindowsProcess
 
 
@@ -23,8 +23,9 @@ def layout(settings, job, root, snapshot=None, *, cache=True):
     atomic_write(directory / 'task_tools.py', helper_source)
     write_json(directory / 'source.json', snapshot)
     styles = {}
-    converter = file_digest(settings.doc_converter)
-    for role in ('project_style', 'general_style'):
+    roles = reference_roles(job['inputs'])
+    converter = file_digest(settings.doc_converter) if roles else None
+    for role in roles:
         entry = job['inputs'][role]
         key = digest(canonical({'input': entry['sha256'], 'converter': converter, 'runtime': RUNTIME_VERSION,
                                 'helper': digest(helper_source)}))
@@ -48,6 +49,8 @@ def layout(settings, job, root, snapshot=None, *, cache=True):
                 hit = False
         styles[role] = {'source_path': str(work / entry['filename']), 'text_path': str(text_path),
                         'cache_key': key, 'cached': hit}
+        if 'original_filename' in entry:
+            styles[role]['original_filename'] = entry['original_filename']
     manifest = {'runtime_version': RUNTIME_VERSION, 'work_root': str(work),
                 'source_path': str(work / job['inputs']['source_file']['filename']),
                 'snapshot': str(directory / 'source.json'), 'styles': styles,
@@ -78,7 +81,7 @@ def runtime_instructions(settings, root):
 The uploaded user prompt remains the translation authority. These notes describe file operations and delivery only.
 PowerShell may start in C:\\ because ancestor directories are intentionally private. Never rely on relative
 paths, Set-Location, or a claimed current directory. All task paths are in WORKER_TASK_ROOT and .worker/manifest.json.
-The host has combined task metadata, BOTH COMPLETE guides and ALL model source rows into UTF-8 context pages.
+The host has combined task metadata, all references supplied for this order (if any) and ALL model source rows into UTF-8 context pages.
 {page_note}
 FIRST read ALL pages using separate exec_command calls IN PARALLEL in batches of up to 12 calls in one response.
 Use this exact command for each page, replacing N with its page number:
@@ -91,7 +94,7 @@ concatenate its text in order for that row_index, then parse it. Never omit the 
 After all pages have returned, process the task directly. No separate inspect/read/source calls are needed.
 Fallback tools for targeted rereads only:
 & '{python}' -X utf8 '{script}' source --offset 0 --limit 20 --max-output-bytes 8000
-& '{python}' -X utf8 '{script}' read general_style --offset 0 --limit 200 --max-output-bytes 8000
+For a supplied guide, use the read command with its role from the manifest and --offset 0 --limit 200 --max-output-bytes 8000.
 Fallback source/read return bounded JSON with has_more, next_offset and next_char_offset. Follow BOTH cursor
 values with --offset and --char-offset until has_more=false. Source offsets count rows; read offsets count lines.
 The guides have already been converted to UTF-8 inside the sandbox. Read these prepared texts; do not repeat DOC

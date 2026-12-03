@@ -19,6 +19,18 @@ ROLES = {
     "project_style": {".md", ".txt", ".doc", ".docx"},
     "general_style": {".md", ".txt", ".doc", ".docx"},
 }
+REFERENCE_TEXT_TYPES = {'.md', '.markdown', '.txt', '.csv', '.tsv', '.json'}
+REFERENCE_TYPES = REFERENCE_TEXT_TYPES | {'.doc', '.docx'}
+MAX_TASK_FILES = 1000  # Multipart parser's standard maximum, including source and Prompt.
+
+
+def is_numbered_reference(role):
+    return re.fullmatch(r'reference_[0-9]{4}', role) is not None
+
+
+def reference_roles(inputs):
+    legacy = [role for role in ('project_style', 'general_style') if role in inputs]
+    return legacy + sorted(role for role in inputs if is_numbered_reference(role))
 
 
 class JobError(Exception):

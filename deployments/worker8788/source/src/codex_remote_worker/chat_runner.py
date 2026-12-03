@@ -57,9 +57,10 @@ For file questions return a plain reply with no file outputs. Do not call projec
 
 
 class ChatContext:
-    def __init__(self, request, guides, skills, note_activity):
+    def __init__(self, request, guides, skills, note_activity, *, reference_names=None):
         self.request = request
         self.guides = guides
+        self.reference_names = reference_names or {}
         self.skills = skills
         self.selected = {s.segment_id for s in request.selected()}
         self.locked_in_scope = sum(row.locked is True for row in request.document.segments
@@ -75,7 +76,7 @@ class ChatContext:
                 'document_id': self.request.document_id, 'base_revision': self.request.base_revision,
                 'segments': len(self.request.document.segments), 'in_scope': len(self.selected),
                 'locked_in_scope': self.locked_in_scope,
-                'guide_roles': list(self.guides)}
+                'guide_roles': list(self.guides), 'reference_filenames': self.reference_names}
 
     def message(self):
         # Resumed translation threads also contain the older row_id / ledger protocol.

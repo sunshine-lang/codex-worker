@@ -185,7 +185,12 @@ def test_failed_project_resumes_same_thread_and_retains_saved_draft(settings,mon
         app=create_app(settings,runner=runner)
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app),base_url='http://worker',headers=headers(settings)) as c:
-                response=await c.post('/v1/tasks',files=uploads([row(i,i==1) for i in range(4)]),data={'options':'{}'})
+                # This scenario interrupts review after three accepted draft rows.
+                # The canned translations exercise recovery rather than term repair.
+                files=uploads([{**row(i,i==1), 'tb_list': []} for i in range(4)])
+                files={k:v for k,v in files.items() if k in ('source_file','prompt_file')}
+                files['reference_files']=('recovery-notes.md',b'Current order reference.')
+                response=await c.post('/v1/tasks',files=files,data={'options':'{}'})
                 task_id=response.json()['task_id'];failed=await wait_for_task(c,task_id)
                 assert failed['status']=='failed' and failed['error']['code']=='PROJECT_NO_PROGRESS'
         state=(runner.project_session.root/'control/project-session-state.json').read_bytes()
@@ -221,6 +226,7 @@ def test_failed_project_resumes_same_thread_and_retains_saved_draft(settings,mon
                     assert recovered_again['restored_rows']==3
                     return
                 assert final['status']=='completed',final
+                assert restarted.project_session.overview()['guide_queries']==['prompt','reference_0001']
                 assert restarted_rpc.turns==1
                 assert [p for m,p in restarted_rpc.calls if m=='thread/resume']
                 if recovery_mode=='same_thread':

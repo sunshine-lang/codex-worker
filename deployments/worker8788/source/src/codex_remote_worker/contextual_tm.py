@@ -106,7 +106,8 @@ def missing_terms(record, target, *, check_phrases=True):
 
 
 def tm_terms_present(record, target):
-    return not missing_terms(record, target, check_phrases=False)
+    return all(target_term_count(term['target_text'], target)
+               for term in record['tb_list'] if term.get('enabled') is not False)
 
 
 def tm_protected_error(record, target):

@@ -384,7 +384,8 @@ def test_chat_rejects_model_edits_outside_the_selected_scope(settings, monkeypat
     asyncio.run(exercise())
 
 
-def test_chat_langflow_term_and_translation_use_existing_contracts(settings, monkeypatch):
+@pytest.mark.parametrize('references', [[], ['files/client.md'], ['files/client.md', 'files/terms.csv']])
+def test_chat_langflow_term_and_translation_use_existing_contracts(settings, monkeypatch, references):
     term_flow, filter_flow, translation_flow = uuid4(), uuid4(), uuid4()
     configured = ChatLangflow.model_validate({
         'base_url': 'http://langflow.example', 'translation_flow_id': translation_flow,
@@ -408,11 +409,18 @@ def test_chat_langflow_term_and_translation_use_existing_contracts(settings, mon
             filter_request['tool_context'] = {'tm_index': 'project-tm'}
             filter_request['document']['segments'][0]['tb_list'] = [{'source': 'settings', 'target': '设置'}]
             translation_request = request_for('p2', 'ws2', message='开始翻译')
+            translation_request['materials'] = {'prompt_file_path': 'files/prompt.md', 'reference_file_paths': references}
+            paths = {path: str(uuid4()) for path in ['files/prompt.md', *references]}
             task_id = None
 
-            def response(path, body):
+            def response(path, body=None):
                 nonlocal task_id
                 assert not app.state.worker.runner.active, 'Chat must release its lane before invoking Langflow'
+                if path == '/api/v2/files/':
+                    return canonical([{'path': p, 'id': ident} for p, ident in paths.items()])
+                if path.startswith('/api/v2/files/'):
+                    assert path.rsplit('/', 1)[-1] in paths.values()
+                    return b'Current order material.'
                 calls.append((path, body))
                 if path.endswith(str(term_flow)):
                     assert path.startswith('/api/v1/run/advanced/')
@@ -437,7 +445,9 @@ def test_chat_langflow_term_and_translation_use_existing_contracts(settings, mon
                         task_id = seed_completed(app, settings, translation_request, rpc, thread='thread-for-translation')
                         component = 'ChatOutput-MVPResult'
                         assert [r['segment_id'] for r in value_in['segments']] == ['12']
-                        assert body['tweaks']['CustomComponent-MVPInputs']['submission_key']
+                        fields = body['tweaks']['CustomComponent-MVPInputs']
+                        assert fields == {'prompt_file': 'files/prompt.md', 'reference_files': references,
+                                          'submission_key': fields['submission_key']} and fields['submission_key']
                         value = {'task_id': task_id, 'status': 'queued'}
                     elif operation == 'status':
                         component = 'ChatOutput-MVPStatus'
@@ -463,6 +473,11 @@ def test_chat_langflow_term_and_translation_use_existing_contracts(settings, mon
                 assert filtered['status'] == 'completed', filtered
                 assert filtered['result']['type'] == 'term_filtering'
                 assert filtered['result']['data']['segments'][0]['data']['effective_terms'] == [{'input_index': 0}]
+                no_prompt = {**translation_request, 'request_id': str(uuid4()), 'materials': None}
+                receipt = await client.post('/v1/chat', json=no_prompt)
+                refusal = await result_of(client, receipt.json()['chat_run_id'])
+                assert refusal['status'] == 'failed' and refusal['error']['code'] == 'CHAT_TRANSLATION_PROMPT_REQUIRED'
+                assert len(calls) == 2
                 receipt = await client.post('/v1/chat', json=translation_request)
                 translation = await result_of(client, receipt.json()['chat_run_id'])
                 assert translation['status'] == 'completed', translation

@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import Field, ValidationError
 from starlette.datastructures import UploadFile
 
-from .common import JobError, ROLES
+from .common import JobError, MAX_TASK_FILES, ROLES
 from .config import Options
 from .contextual_tm import CONTEXTUAL_TM
 from .review_issues import FILENAME as REVIEW_ISSUES_FILENAME
@@ -52,6 +52,7 @@ def install_translation_tasks(app, settings, authorized, *, policy=None):
                     'strict_project_order': True, 'task_resume': True, 'replace_in_place': True,
                     'auto_resume_interrupted_predecessor': True}
                    if settings.port == 8788 and settings.continuous_project_session else {}),
+                **({'optional_reference_files': True} if settings.port == 8788 else {}),
                 'contract': TASK_CONTRACT, 'whole_request_submission': True, 'tm100_routing': True,
                 'tm_policies': [CONTEXTUAL_TM] if settings.continuous_project_session else [],
                 'language_modes': [PER_SEGMENT],
@@ -78,11 +79,17 @@ def install_translation_tasks(app, settings, authorized, *, policy=None):
         manager = app.state.translation_tasks
         task_id, stage = manager.new_stage()
         try:
-            async with request.form(max_files=4, max_fields=1, max_part_size=64*1024) as form:
+            async with request.form(max_files=MAX_TASK_FILES if settings.port == 8788 else 4, max_fields=1, max_part_size=64*1024) as form:
                 items = list(form.multi_items())
-                if len(items) != 5 or {k for k, _ in items} != {*ROLES, 'options'}:
-                    raise JobError('INVALID_INPUT', '需要完整 JSON 文件、三份文档及 options。')
-                if any(not isinstance(form[role], UploadFile) for role in ROLES) or not isinstance(form['options'], str):
+                names = set(form)
+                required = {'source_file', 'prompt_file', 'options'} if settings.port == 8788 else {*ROLES, 'options'}
+                refs = form.getlist('reference_files') if settings.port == 8788 else []
+                allowed = {*ROLES, 'options'} | ({'reference_files'} if settings.port == 8788 else set())
+                if required - names:
+                    raise JobError('INVALID_INPUT', '缺少必填字段：' + ', '.join(sorted(required - names)))
+                if names - allowed or any(len(form.getlist(k)) != 1 for k in names - {'reference_files'}):
+                    raise JobError('INVALID_INPUT', '未知或重复的字段；只有 reference_files 可以重复上传。')
+                if any(not isinstance(value, UploadFile) for k, value in items if k != 'options') or not isinstance(form['options'], str):
                     raise JobError('INVALID_INPUT', '上传字段类型不正确。')
                 try:
                     task_options = TranslationTaskOptions.model_validate_json(form['options'])
@@ -90,7 +97,9 @@ def install_translation_tasks(app, settings, authorized, *, policy=None):
                 except ValidationError:
                     raise JobError('INVALID_OPTIONS', '请检查 timeout_seconds、tm_policy、language_mode 和 project_id。') from None
                 ensure_space(settings)
-                manifest = await receive_files(settings, {role: form[role] for role in ROLES}, stage)
+                uploads = {role: form[role] for role in ROLES if role in form}
+                uploads.update((f'reference_{i:04d}', file) for i, file in enumerate(refs, 1))
+                manifest = await receive_files(settings, uploads, stage)
                 if manager.store.by_key(key) is None:
                     ready = await app.state.worker.ready()
                     if not ready.get('ready'):

@@ -100,6 +100,39 @@ def quoted_cell(value):
     return value
 
 
+def read_reference_text(source, doc_converter, conversion_dir):
+    suffix = source.suffix.lower()
+    if suffix in ('.txt', '.md', '.markdown', '.csv', '.tsv', '.json'):
+        text = source.read_text(encoding='utf-8-sig')
+    elif suffix == '.docx':
+        with ZipFile(source) as archive:
+            entries = archive.infolist()
+            if len(entries) > 10000 or sum(item.file_size for item in entries) > 256 * 1024**2:
+                raise ValueError('DOCX expansion exceeds limit')
+        from docx import Document
+        document = Document(source)
+        chunks = [p.text for p in document.paragraphs]
+        for table in document.tables:
+            chunks.extend('\t'.join(cell.text for cell in row.cells) for row in table.rows)
+        text = '\n'.join(chunks)
+    elif suffix == '.doc':
+        directory = conversion_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        profile = directory / 'profile'
+        command = [str(doc_converter), '-env:UserInstallation=' + profile.as_uri(),
+                   '--headless', '--nologo', '--nodefault', '--norestore',
+                   '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', str(directory), str(source)]
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=35, check=False)
+        converted = directory / (source.stem + '.txt')
+        if done.returncode != 0 or not converted.is_file():
+            raise ValueError('DOC conversion failed')
+        text = converted.read_text(encoding='utf-8-sig')
+    else:
+        raise ValueError('Unsupported guide type')
+    return text
+
+
 class TaskTools:
     def __init__(self, manifest):
         self.manifest_path = Path(manifest).resolve()
@@ -120,7 +153,7 @@ class TaskTools:
 
     def prepare(self):
         result = {}
-        for role in ('project_style', 'general_style'):
+        for role in self.meta['styles']:
             self.step = 'prepare:' + role
             entry = self.meta['styles'][role]
             output = self.path(entry['text_path'])
@@ -128,35 +161,7 @@ class TaskTools:
                 text = output.read_text(encoding='utf-8-sig')
             else:
                 source = self.path(entry['source_path'])
-                suffix = source.suffix.lower()
-                if suffix in ('.txt', '.md'):
-                    text = source.read_text(encoding='utf-8-sig')
-                elif suffix == '.docx':
-                    with ZipFile(source) as archive:
-                        entries = archive.infolist()
-                        if len(entries) > 10000 or sum(item.file_size for item in entries) > 256 * 1024**2:
-                            raise ValueError('DOCX expansion exceeds limit')
-                    from docx import Document
-                    document = Document(source)
-                    chunks = [p.text for p in document.paragraphs]
-                    for table in document.tables:
-                        chunks.extend('\t'.join(cell.text for cell in row.cells) for row in table.rows)
-                    text = '\n'.join(chunks)
-                elif suffix == '.doc':
-                    directory = output.parent / ('convert-' + role)
-                    directory.mkdir(parents=True, exist_ok=True)
-                    profile = directory / 'profile'
-                    command = [self.meta['doc_converter'], '-env:UserInstallation=' + profile.as_uri(),
-                               '--headless', '--nologo', '--nodefault', '--norestore',
-                               '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', str(directory), str(source)]
-                    done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, timeout=35, check=False)
-                    converted = directory / (source.stem + '.txt')
-                    if done.returncode != 0 or not converted.is_file():
-                        raise ValueError('DOC conversion failed')
-                    text = converted.read_text(encoding='utf-8-sig')
-                else:
-                    raise ValueError('Unsupported guide type')
+                text = read_reference_text(source, self.meta['doc_converter'], output.parent / ('convert-' + role))
             if not text.strip():
                 raise ValueError('Prepared guide is empty')
             encoded = text.encode('utf-8')
@@ -197,7 +202,7 @@ class TaskTools:
     def read(self, role, offset=0, limit=200, max_output_bytes=READ_OUTPUT_BYTES, char_offset=0):
         """Line pagination, with a character cursor for a single oversized line."""
         budget = output_budget(max_output_bytes)
-        if role not in ('project_style', 'general_style') or offset < 0 or limit < 1 or char_offset < 0:
+        if role not in self.meta['styles'] or offset < 0 or limit < 1 or char_offset < 0:
             raise ValueError('Choose a guide, non-negative cursor and positive line limit')
         with self.path(self.meta['styles'][role]['text_path']).open(encoding='utf-8-sig', newline='') as stream:
             text = stream.read()
@@ -291,9 +296,10 @@ class TaskTools:
                 start = current['parts'][-1]['end_offset']
                 if start < len(text):
                     flush()
-        for role in ('project_style', 'general_style'):
-            with self.path(self.meta['styles'][role]['text_path']).open(encoding='utf-8-sig', newline='') as stream:
-                add_text('guide', stream.read(), role=role)
+        for role, entry in self.meta['styles'].items():
+            with self.path(entry['text_path']).open(encoding='utf-8-sig', newline='') as stream:
+                add_text('guide', stream.read(), role=role,
+                         filename=entry.get('original_filename', Path(entry['source_path']).name))
         for offset in range(0, len(self.snapshot['rows']), 100):
             for index, row in enumerate(self.source(offset, 100), offset):
                 part = {'kind': 'source', 'row_index': index, 'row': row}

@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from subprocess import TimeoutExpired
+from zipfile import BadZipFile
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
 from .chat_contract import order_for_translation
-from .common import JobError, canonical
+from .common import JobError, REFERENCE_TYPES, REFERENCE_TEXT_TYPES, ROLES, canonical
+from .task_tools import read_reference_text
 from .json_delivery import load_json
 
 
@@ -20,6 +25,7 @@ class NoRedirect(HTTPRedirectHandler):
 class Langflow:
     def __init__(self, settings):
         self.options = settings.chat_langflow
+        self.settings = settings
         self.api_key = settings.chat_langflow_api_key
         self.limit = settings.max_upload_bytes + 2 * settings.max_output_bytes
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -103,17 +109,20 @@ class Langflow:
         return {'type': action, 'data': {'segments': results}}
 
     async def submit_translation(self, request, submission_key):
+        materials = request.materials
+        if not materials or not (materials.prompt_file_path or '').strip():
+            raise JobError('CHAT_TRANSLATION_PROMPT_REQUIRED', '发起新翻译需要本轮的 materials.prompt_file_path。', 422)
         self._require()
         flow = self.options.translation_flow_id
         if not flow:
             raise JobError('CHAT_TOOL_NOT_CONFIGURED', '尚未配置 MVP-v2 翻译流程。', 503)
-        fields = {'submission_key': submission_key}
-        if request.materials:
-            fields.update(project_style=request.materials.project_style_path,
-                          general_style=request.materials.general_style_path)
+        fields = {'submission_key': submission_key, 'prompt_file': materials.prompt_file_path,
+                  'reference_files': list(materials.references().values())}
         receipt = await self._run(flow, 'ChatOutput-MVPResult', order_for_translation(request),
                                   tweaks={'CustomComponent-MVPInputs': fields})
         task_id = receipt.get('task_id')
+        if receipt.get('status') == 'awaiting_documents':
+            raise JobError('CHAT_MATERIALS_INVALID', 'Langflow 没有受理本单，请核对本单 Prompt、参考文件引用及正式流程版本。', 422)
         if (not isinstance(task_id, str) or not re.fullmatch(r'task_[a-f0-9]{32}', task_id)
                 or receipt.get('status') not in ('queued', 'running', 'completed')):
             raise JobError('LANGFLOW_RESULT_INVALID', '翻译流程未返回有效的受理回执。', 502)
@@ -149,19 +158,47 @@ class Langflow:
         return translations
 
     async def guides(self, materials):
-        paths = {'project_style': materials.project_style_path, 'general_style': materials.general_style_path}
+        paths = materials.references()
+        if materials.prompt_file_path is not None:
+            paths['prompt'] = materials.prompt_file_path
+        if not paths:
+            return {}
         try:
             files = load_json(await asyncio.to_thread(self._json, '/api/v2/files/'))
             if isinstance(files, dict):
                 files = files.get('files', files.get('items', []))
             by_path = {item['path']: str(item['id']) for item in files}
-            guides = {}
-            for role, path in paths.items():
-                identifier = str(UUID(by_path[path]))
-                raw = await asyncio.to_thread(self._json, '/api/v2/files/' + identifier)
-                if not raw or len(raw) > 1024**2:
-                    raise ValueError('Guide exceeds the Chat size limit')
-                guides[role] = raw.decode('utf-8-sig')
-            return guides
         except (ValueError, TypeError, KeyError, RecursionError):
-            raise JobError('CHAT_MATERIALS_INVALID', '本轮指南路径不存在，或上传的指南不是可读的 Markdown。', 422) from None
+            raise JobError('CHAT_MATERIALS_INVALID', 'Langflow 文件目录格式无效。', 422) from None
+        guides, total, prepared_bytes = {}, 0, 0
+        for role, path in paths.items():
+            suffix = Path(path).suffix.lower()
+            field = ('materials.reference_file_paths' if role.startswith('reference_') else
+                     'materials.' + ('prompt_file' if role == 'prompt' else role) + '_path')
+            try:
+                identifier = str(UUID(by_path[path]))
+                if suffix not in (ROLES['prompt_file'] if role == 'prompt' else REFERENCE_TYPES):
+                    raise ValueError('Unsupported material type')
+                raw = await asyncio.to_thread(self._json, '/api/v2/files/' + identifier)
+                total += len(raw)
+                limit = self.settings.max_prompt_bytes if role == 'prompt' else self.settings.max_file_bytes
+                if not raw or len(raw) > min(limit, self.settings.max_file_bytes) or total > self.settings.max_upload_bytes:
+                    raise ValueError('Material exceeds input limit')
+                if suffix in REFERENCE_TEXT_TYPES:
+                    text = raw.decode('utf-8-sig')
+                else:
+                    text = await asyncio.to_thread(self._read_word_reference, raw, suffix)
+                text_bytes = len(text.encode('utf-8'))
+                prepared_bytes += text_bytes
+                if not text.strip() or text_bytes > self.settings.max_output_bytes or prepared_bytes > self.settings.max_upload_bytes:
+                    raise ValueError('Empty or oversized prepared material')
+                guides[role] = text
+            except (KeyError, ValueError, OSError, TypeError, BadZipFile, TimeoutExpired):
+                raise JobError('CHAT_MATERIALS_INVALID', f'{field} 中的文件未登记、不可读或超出服务限制（{role}）。', 422) from None
+        return guides
+
+    def _read_word_reference(self, raw, suffix):
+        with TemporaryDirectory(dir=self.settings.data_root) as temp:
+            source = Path(temp) / ('source' + suffix)
+            source.write_bytes(raw)
+            return read_reference_text(source, self.settings.doc_converter, Path(temp)/'convert')

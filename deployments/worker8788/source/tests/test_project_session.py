@@ -160,7 +160,7 @@ class ProjectRpc(Rpc):
         session=self.runner.project_session
         # Simulate model tool requests through the real runner transport dispatch.
         self.actions=[]
-        for query in ('prompt','project_style','general_style'):
+        for query in session.overview()['guide_queries']:
             self.actions.append(('project_read',read_args('guides',query=query)))
         for start in range(0,len(session.records),32):
             self.actions.append(('project_read',read_args(start=start,char_limit=0)))

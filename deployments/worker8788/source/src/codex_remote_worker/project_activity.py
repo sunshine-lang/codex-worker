@@ -25,15 +25,15 @@ def completed_action(session, tool, args, result, at, revisions_before):
     if tool == 'project_read':
         op = args['operation']
         if op == 'guides':
-            role = {'prompt': 'prompt_file', 'project_style': 'project_style',
-                    'general_style': 'general_style'}[args['query']]
+            role = 'prompt_file' if args['query'] == 'prompt' else args['query']
             event['document_role'] = role
             if role == 'prompt_file':
                 event['file_name'] = 'prompt_file.md'  # The session reads this staged file.
                 message = '已读取 prompt_file.md'
             else:
-                name = session.task.get('inputs', {}).get(role, {}).get('filename')
-                message = '已查阅项目风格指南' if role == 'project_style' else '已查阅通用风格指南'
+                entry = session.task.get('inputs', {}).get(role, {})
+                name = entry.get('original_filename', entry.get('filename'))
+                message = '已查阅本单参考资料'
                 if name:
                     event['file_name'] = name
                     message = f'已查阅 {name} 的内容'

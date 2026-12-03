@@ -50,7 +50,7 @@ class ProjectController:
             'when there are none. Only end when the entire project is translated and self-reviewed.'
             if s.phase == 'translating' else
             'Autonomously self-review ALL CURRENT source/translation entries in the project against the original prompt, '
-            'both guides, meaning, omissions, TB/TM, quantities, codes and placeholders. Correct errors '
+            'all supplied references, meaning, omissions, TB/TM, quantities, codes and placeholders. Correct errors '
             'with project_write, re-read changed versions and acknowledge with project_review. Include '
             'any remaining semantic findings in project_review.issues, or [] if there are none. '
             'Do not approve unread versions. Choose whether to read all entries at once or selected ranges '

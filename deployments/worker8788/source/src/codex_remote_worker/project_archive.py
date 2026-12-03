@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import threading
 
-from .common import JobError, ROLES, TERMINAL, atomic_write, contained_file, digest, is_link, safe_name
+from .common import JobError, ROLES, TERMINAL, atomic_write, contained_file, digest, is_link, is_numbered_reference, safe_name
 from .json_delivery import read_json_source, check_json_result
 
 _ARCHIVE_LOCK = threading.RLock()
@@ -108,7 +108,7 @@ def _archive_job(settings, job, root):
             return relative  # A late submission-registration callback cannot erase terminal state.
     inputs = directory(base, target / 'input')
     for role, entry in job['inputs'].items():
-        if role not in ROLES:
+        if role not in ROLES and not is_numbered_reference(role):
             raise JobError('INVALID_PROJECT_INPUT', '未知的归档输入角色。')
         source = root / 'input' / entry['filename']
         save(base, inputs / (role + source.suffix.lower()), verified_bytes(root, source, entry), raw=True)

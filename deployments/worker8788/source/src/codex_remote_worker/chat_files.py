@@ -21,7 +21,7 @@ from .common import JobError, canonical, digest, now, safe_name
 from .chat_contract import FileOwner
 
 TEXT_TYPES = {'.txt':'text/plain', '.md':'text/markdown', '.markdown':'text/markdown',
-              '.csv':'text/csv', '.json':'application/json'}
+              '.csv':'text/csv', '.tsv':'text/tab-separated-values', '.json':'application/json'}
 MIME = {**TEXT_TYPES, '.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         '.pdf':'application/pdf','.doc':'application/msword',
         '.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
