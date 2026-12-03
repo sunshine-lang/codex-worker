@@ -32,7 +32,8 @@ def test_http_status_and_model_start_follow_private_login(settings, monkeypatch,
         def __init__(self, settings):
             pass
 
-        async def start(self):
+        async def start(self, *, resume_verified=False):
+            assert resume_verified
             calls.append('start')
 
         async def close(self):

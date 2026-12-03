@@ -111,7 +111,7 @@ class AppServerRunner(CodexRunner):
             await self.rpc.close()
             self.rpc = None
 
-    async def _unload_thread(self, rpc, thread_id, queue, *, timeout=5):
+    async def _unload_thread(self, rpc, thread_id, queue, *, timeout=5, retry_loaded_for=0):
         if queue is None:
             queue = rpc.subscribe(thread_id)
         try:
@@ -132,25 +132,38 @@ class AppServerRunner(CodexRunner):
                     return True
         except (JobError, TimeoutError):
             pass
-        if not rpc.connected:
-            return False
-        try:
+        # A cold daemon can acknowledge unsubscribe before the thread disappears.
+        # Only startup probes get an extra window to confirm its absence.
+        deadline = time.monotonic() + retry_loaded_for
+        while rpc.connected:
             cursor = None
             for _ in range(100):
-                page = await rpc.request('thread/loaded/list', {'limit': 100, 'cursor': cursor}, timeout=timeout)
+                remaining = deadline - time.monotonic()
+                if retry_loaded_for and remaining <= 0:
+                    return False
+                try:
+                    page = await rpc.request(
+                        'thread/loaded/list', {'limit': 100, 'cursor': cursor},
+                        timeout=min(timeout, remaining) if retry_loaded_for else timeout)
+                except (JobError, TimeoutError):
+                    return False
                 ids = page.get('data')
                 if not isinstance(ids, list) or any(not isinstance(x, str) for x in ids):
                     return False
                 if thread_id in ids:
-                    return False
+                    break
                 cursor = page.get('nextCursor')
                 if not cursor:
                     return True
-        except (JobError, TimeoutError):
-            pass
+            else:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(.5, remaining))
         return False
 
-    async def _finish_thread(self, thread_id, turn_id, terminal, queue):
+    async def _finish_thread(self, thread_id, turn_id, terminal, queue, *, startup=False):
         cleanup_started = time.monotonic()
         rpc = self.rpc
         if rpc is None:
@@ -169,7 +182,10 @@ class AppServerRunner(CodexRunner):
                 pass
         unloaded = not thread_id
         if thread_id and confirmed and rpc.connected:
-            unloaded = await self._unload_thread(rpc, thread_id, queue)
+            if startup:
+                unloaded = await self._unload_thread(rpc, thread_id, queue, retry_loaded_for=10)
+            else:
+                unloaded = await self._unload_thread(rpc, thread_id, queue)
         if thread_id:
             rpc.unsubscribe_local(thread_id)
         # Keep the daemon only when the thread was unloaded and no tool child remains.

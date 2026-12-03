@@ -218,7 +218,7 @@ class TextAppServerRunner(AppServerRunner):
             if response.get('runtimeWorkspaceRoots'):
                 raise JobError('APP_SERVER_POLICY_MISMATCH', '纯文本会话不应存在工作目录权限。')
             queue = self.rpc.subscribe(thread_id)
-            cleanup = await self._finish_thread(thread_id, None, True, queue)
+            cleanup = await self._finish_thread(thread_id, None, True, queue, startup=True)
             write_json(self.server_root / 'startup-cleanup.json', cleanup)
             if not cleanup.get('thread_unloaded') or cleanup.get('daemon_recycled'):
                 raise JobError('APP_SERVER_REUSE_UNVERIFIED', '启动探测未确认线程卸载和运行时复用。')

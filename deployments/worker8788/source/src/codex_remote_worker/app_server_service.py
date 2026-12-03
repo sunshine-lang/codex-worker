@@ -100,8 +100,10 @@ def build_app(settings):
     async def start_after_login():
         while True:
             if (settings.codex_home / 'auth.json').is_file():
+                if runner.blocked and runner.blocked.get('code') == 'CHATGPT_LOGIN_REQUIRED':
+                    runner.blocked = {'code': 'APP_SERVER_STARTING', 'message': '正在验证模型执行通道。'}
                 try:
-                    await runner.start()
+                    await runner.start(resume_verified=True)
                     runner.blocked = None
                     return
                 except JobError as exc:
