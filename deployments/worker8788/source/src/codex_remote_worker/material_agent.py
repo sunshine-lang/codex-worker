@@ -14,15 +14,22 @@ from .material_references import GUIDES, material_manifest, resolve_references
 CONTRACT_HEADING = "# 上游契约与模型任务字段"
 CORE_HEADING = "# 翻译核心准则（CORE TRANSLATION RULES）"
 HEADING_LINE = re.compile(r"^ {0,3}(#[ \t]+[^\n]+?)[ \t]*$", re.MULTILINE)
+TB_TM_INTRO = "除了外部文档，处理当前表格数据时，必须遵循以下引擎层面的强制逻辑："
 TB_TM_RULES = (
+    "1. **强制使用生效术语**【核心！】：数据行内提供的 `生效术语` 列（格式如 `中文翻译 (English)`）拥有绝对的替换优先权。"
+    "只要原文中出现了对应的英文，**必须 100% 使用该列提供的中文译法**，绝对禁止擅自发挥！",
+    "2.  **强制参考内嵌翻译记忆库**：翻译系统提示、条件描述时，必须优先查阅 `TM参考示例` 列中标记为“✅【遵从】”的双语对照例句，"
+    "参照或沿用其原句结构与语气。",
+)
+TB_TM_BLOCK = TB_TM_INTRO + "\n\n" + "\n".join(TB_TM_RULES)
+# Remove published policy lines only in the core section, leaving quoted customer evidence intact.
+_PUBLISHED_TB_TM_RULES = (
+    TB_TM_INTRO, *TB_TM_RULES,
+    TB_TM_RULES[1].replace("2.  ", "2. ", 1),
     "- **术语库（TB）**　当前句段的每一条生效术语都必须在译文正文中使用指定译法，无论匹配率高低或是否提供匹配率。"
     "交付前逐条对照，发现漏用或错用时修正译文。",
     "- **翻译记忆（TM）**　当前句段匹配率为 100% 的候选译文应重点参考。核对句意、上下文、生效术语和客户修订，"
     "吻合时可复用。与生效术语冲突时，按术语的指定译法修正或重译。",
-)
-# A draft can quote a previously issued Prompt. Replace only the exact published bullets in the core section.
-_PUBLISHED_TB_TM_RULES = (
-    *TB_TM_RULES,
     "- **术语库（TB）**　当前句段中，所有已生效且匹配率为 100% 的术语都必须采用指定译法，交付前逐项核对。"
     "上游明确指定为必用的术语，即使未提供匹配率，也必须遵从。",
     "- **翻译记忆（TM）**　匹配率为 100% 的生效候选译文应重点参考。核对本句含义、上下文、生效术语和客户修订，"
@@ -30,8 +37,8 @@ _PUBLISHED_TB_TM_RULES = (
 )
 TB_TM_GUIDANCE = (
     "服务会在「翻译核心准则」开头统一写入以下通则。正文只补充本单的具体术语、适用场景和纠错实例。"
-    "材料若按匹配率筛除生效术语，或要求无条件照抄 100% TM，按以下通则编写翻译要求，并标明材料中的冲突及出处。\n"
-    + "\n".join(TB_TM_RULES)
+    "材料要求与以下通则冲突时，按通则编写翻译要求，并标明材料中的冲突及出处。\n"
+    + TB_TM_BLOCK
 )
 PROMPT_SECTIONS = {
     CONTRACT_HEADING: "可选。仅在本次需求或材料明确规定下游翻译的输入字段、输出字段或交付契约时使用。否则从“角色设定”开始。预处理接口自身的字段不作为下游契约。",
@@ -156,7 +163,7 @@ def finalize_translation_prompt(prompt, docs, *, text_only=False):
     if insertion is None:
         raise ValueError(f"翻译 Prompt 缺少一级标题 {CORE_HEADING}。")
     body = "".join(output[insertion:]).lstrip("\r\n")
-    return "".join(output[:insertion]) + newline + newline.join(TB_TM_RULES) + newline * 2 + body
+    return "".join(output[:insertion]) + newline + TB_TM_BLOCK.replace("\n", newline) + newline * 2 + body
 
 
 def tool(name, description, argument):

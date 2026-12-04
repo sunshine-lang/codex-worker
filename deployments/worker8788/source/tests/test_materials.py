@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from codex_remote_worker.common import JobError, write_json
-from codex_remote_worker.material_agent import CORE_HEADING, TB_TM_RULES, MaterialSession, conversation
+from codex_remote_worker.material_agent import CORE_HEADING, TB_TM_BLOCK, MaterialSession, conversation
 from codex_remote_worker.material_documents import page_preview, standalone_markdown, transcribe
 from codex_remote_worker.material_service import accept, create_material_app, serve_with_desktop_stop
 from codex_remote_worker.store import Store
@@ -56,7 +56,7 @@ def example_prompt(guide_text):
 {guide_text}
 
 # 翻译核心准则（CORE TRANSLATION RULES）
-结合同一标签出现的场景判断译法。即使 TM 匹配率为 100%，也要核对上下文和客户修订。
+结合同一标签出现的场景判断译法。
 
 # 格式与避坑强化提醒（FORMATTING DOs & DON'Ts）
 保留量值、单位以及表格中各列的对应关系。
@@ -213,7 +213,7 @@ def test_slots_zero_files_and_validation(tmp_path):
             assert client.get(f"{ROUTE}/{tasks[0]}/result", headers=AUTH).status_code == 409
         finally:
             release.set()
-        required_section = CORE_HEADING + "\n\n" + "\n".join(TB_TM_RULES) + "\n\n"
+        required_section = CORE_HEADING + "\n\n" + TB_TM_BLOCK + "\n\n"
         expected_prompt = prompt.replace(CORE_HEADING + "\n", required_section)
         for t in tasks:
             wait(client, t, "completed")
