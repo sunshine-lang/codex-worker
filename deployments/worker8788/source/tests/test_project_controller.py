@@ -227,7 +227,7 @@ def test_failed_project_resumes_same_thread_and_retains_saved_draft(settings,mon
                     return
                 assert final['status']=='completed',final
                 assert restarted.project_session.overview()['guide_queries']==['prompt','reference_0001']
-                assert restarted_rpc.turns==1
+                assert restarted_rpc.turns==2  # Compare the saved revision in the same thread before delivery.
                 assert [p for m,p in restarted_rpc.calls if m=='thread/resume']
                 if recovery_mode=='same_thread':
                     assert final['codex_thread_id']==failed['codex_thread_id']

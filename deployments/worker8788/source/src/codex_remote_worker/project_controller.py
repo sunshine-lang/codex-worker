@@ -21,7 +21,7 @@ class ProjectController:
     def measure(self):
         s = self.session
         return {'phase':s.phase, 'draft':len(s.values),
-                'reviewed':s.progress()['reviewed_segments'], 'checks_read':s.checks_read,
+                'reviewed':s.progress()['reviewed_segments'], 'revisions':s.revisions, 'checks_read':s.checks_read,
                 'checks_pages':len(s.checks_seen)}
 
     def remaining(self):
@@ -52,7 +52,12 @@ class ProjectController:
             'Autonomously self-review ALL CURRENT source/translation entries in the project against the original prompt, '
             'all supplied references, meaning, omissions, TB/TM, quantities, codes and placeholders. Correct errors '
             'with project_write, re-read changed versions and acknowledge with project_review. Include '
-            'any remaining semantic findings in project_review.issues, or [] if there are none. '
+            'only remaining source ambiguities in needs_review. Preserve sound existing translations. Review the '
+            'actual semantic defect before rewriting; do not change counts, units, scope or term attachment. '
+            'Use policy_applied for optional explanations '
+            'of a decision already settled by the order. For each repair_rows item, read its source/evidence, '
+            'use project_write to correct the actual text, re-read that version and review it again. '
+            'Never turn an actionable error into a user warning to finish the order. '
             'Do not approve unread versions. Choose whether to read all entries at once or selected ranges '
             'using project_read, and continue within this turn until the entire project is reviewed. '
             'Read ALL project_read checks pages using next_read; address issues '
@@ -60,6 +65,14 @@ class ProjectController:
             'End this turn only after all current versions and all checks are covered.')
         return json.dumps({'host_controller':self.version, 'project':s.overview(),
             'phase':s.phase, 'work_scope':'whole_remaining_project', 'remaining_rows':len(remaining),
+            **({'compare_revisions': [k for k,e in s.review_edits.items() if e['stage']=='compare'],
+                'comparison_instructions': 'Re-read these rows. Compare the previous and proposed translations '
+                'against the source and mandatory glossary. Check the reason was actually resolved WITHOUT new facts, '
+                'changed units, stronger conditions or a glossary word attached to a different entity. '
+                'If the previous text was sound and the change adds unsupported information, flag the CURRENT '
+                'text as revise and restore the supported wording. For contradictory source or project TB, '
+                'retain the best faithful wording; record a separate concise note only if needed.'}
+               if any(e['stage']=='compare' for e in s.review_edits.values()) else {}),
             'materials':{'source':'Complete original entries, context, TB/TM and current translations via project_read source',
                 'guides':'Complete original prompt and guides via project_read guides',
                 'read_scope':'Model-selected; count=0 means all remaining entries; char_limit=0 means no pagination'},
@@ -81,15 +94,17 @@ class ProjectController:
         self.history.append({'turn':len(self.history)+1, 'work_scope':'whole_remaining_project',
                              'before':self.before, 'after':after, 'model_status':hint})
         advanced = (after['draft'] > self.before['draft'] or after['reviewed'] > self.before['reviewed']
-                    or after['checks_pages'] > self.before['checks_pages']
+                    or after['revisions'] > self.before['revisions'] or after['checks_pages'] > self.before['checks_pages']
                     or (after['checks_read'] and not self.before['checks_read']))
         self.stalled = 0 if advanced else self.stalled+1
         if s.phase == 'translating' and not self.remaining():
             s.begin_review()
             self.stalled = 0
         elif s.phase == 'reviewing' and not self.remaining() and s.checks_read:
-            self._persist()
-            return False
+            if not s.review_edits:
+                self._persist()
+                return False
+            s.open_revision_comparison()
         self._persist()
         if self.stalled >= self.max_stalled_turns:
             raise JobError('PROJECT_NO_PROGRESS', '连续三轮没有新增翻译、审校或检查进度，已保留检查点。')

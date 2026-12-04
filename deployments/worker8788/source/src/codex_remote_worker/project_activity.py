@@ -71,7 +71,8 @@ def completed_action(session, tool, args, result, at, revisions_before):
                 if revised:
                     message += f'，其中 {revised} 段有修订'
     elif tool == 'project_review':
-        indices = list(dict.fromkeys(int(k) for k in args['row_ids']))
+        rejected_ids = {r['row_id'] for r in result.get('repair_rows', ())}
+        indices = [int(k) for k in args['row_ids'] if k not in rejected_ids]
         if indices:
             describe_segments(event, indices, session.records, '译文')
             action, message = 'self_check', f'已完成 {len(indices)} 段译文的 Worker 自检'
@@ -79,12 +80,16 @@ def completed_action(session, tool, args, result, at, revisions_before):
             action, message = 'save_review_note', '已保存 Worker 自检备注'
     else:
         raise ValueError('Unknown completed project tool')
-    if result.get('term_revisions'):
-        rejected = len(result['term_revisions'])
-        if not result['saved_row_ids']:
-            action, message = 'request_revision', f'{rejected} 段缺少生效术语，已退回修订'
+    if result.get('repair_rows'):
+        rejected = len(result['repair_rows'])
+        if not indices:
+            action, message = 'request_revision', f'{rejected} 段已退回当前会话修订'
         else:
-            message += f'，另有 {rejected} 段缺少生效术语，已退回修订'
+            message += f'，另有 {rejected} 段已退回修订'
+    if result.get('review_before_edit'):
+        if not indices and not result.get('repair_rows'):
+            action, message = 'review_before_edit', '等待核实当前译文的具体问题'
+        message += f"（{len(result['review_before_edit'])} 段）"
     return {**event, 'action': action, 'message': message}
 
 

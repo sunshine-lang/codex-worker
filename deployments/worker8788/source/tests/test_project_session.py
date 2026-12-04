@@ -160,18 +160,25 @@ class ProjectRpc(Rpc):
         session=self.runner.project_session
         # Simulate model tool requests through the real runner transport dispatch.
         self.actions=[]
-        for query in session.overview()['guide_queries']:
-            self.actions.append(('project_read',read_args('guides',query=query)))
+        if not any(edit['stage']=='compare' for edit in session.review_edits.values()):
+            for query in session.overview()['guide_queries']:
+                self.actions.append(('project_read',read_args('guides',query=query)))
         for start in range(0,len(session.records),32):
             self.actions.append(('project_read',read_args(start=start,char_limit=0)))
         if session.phase=='translating':
-            self.actions.append(('project_write',{'rows':[translated(k,'模型译文 '+k) for k in session.pending],'notes':'One project.'}))
+            draft = '打开服务器设置。' if session.settings.port == 8788 else '打开设置。'
+            self.actions.append(('project_write',{'rows':[translated(k,draft) for k in session.pending],'notes':'One project.'}))
         if self.mode=='same_turn':
             self.actions.append(('project_read',read_args(count=0,char_limit=0)))
         if self.mode=='bad_review' and session.phase=='reviewing':
             self.actions=[]
         elif session.phase=='reviewing' or self.mode=='same_turn':
-            self.actions.append(('project_write',{'rows':[translated(session.pending[0],'回改后的译文')],'notes':'Corrected earlier text.'}))
+            key = session.pending[0]
+            revised = '打开该服务器的设置。' if session.settings.port == 8788 else '回改后的译文'
+            if session.settings.port == 8788 and session.values.get(key, {}).get('target_text') != revised:
+                self.actions.append(('project_review',{'row_ids':[key], 'note':'',
+                    'issues':[{'row_id':key,'decision':'revise','message':'补全原文所指对象。'}]}))
+            self.actions.append(('project_write',{'rows':[translated(key,revised)],'notes':'Corrected earlier text.'}))
             self.actions.append(('project_read',read_args(char_limit=0)))
             for start in range(0,len(session.records),128):
                 row_ids=[str(i) for i in range(start,min(start+128,len(session.records)))]

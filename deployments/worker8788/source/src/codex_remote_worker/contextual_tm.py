@@ -5,6 +5,7 @@ import json
 import math
 import re
 import unicodedata
+from datetime import date
 
 
 CONTEXTUAL_TM = 'contextual-v2'
@@ -83,20 +84,38 @@ def aligned_quoted_text(source, target):
     return phrases
 
 
+def term_mentions(text, effective):
+    """Prefer a binding for the whole phrase at the same source position."""
+    covered = []
+    for term in sorted(effective, key=lambda t: len(t.get('source_surface') or t['source_text']), reverse=True):
+        source = term['source_text']
+        surface = (term.get('source_surface') or source).strip()
+        if source.isupper() and surface.casefold() == source.casefold():
+            surface = source
+        left = r'(?<![A-Za-z0-9_-])' if re.match(r'[A-Za-z0-9]', surface) else ''
+        right = r'(?![A-Za-z0-9_-])' if re.search(r'[A-Za-z0-9]$', surface) else ''
+        matches = list(re.finditer(left + re.escape(surface) + right, text, 0 if source.isupper() else re.I))
+        spans = [m.span() for m in matches if not any(
+            a <= m.start() and m.end() <= b and (a,b) != m.span() for a,b in covered)]
+        covered.extend(spans)
+        yield term, len(spans), bool(matches and not spans)
+
+
 def missing_terms(record, target, *, check_phrases=True):
     effective = [t for t in record['tb_list'] if t.get('enabled') is not False]
     phrases = aligned_quoted_text(record['source_text'], target) if effective and check_phrases else []
     gaps = []
-    for term in effective:
+    label_gaps = {}
+    for phrase, label in phrases:
+        for term, count, _ in term_mentions(phrase, effective):
+            if count and not target_term_count(term['target_text'], label):
+                label_gaps.setdefault((term['source_text'],term['target_text']), []).append(phrase)
+    for term, _, superseded in term_mentions(record['source_text'], effective):
+        if superseded:
+            continue
         source = term['source_text']
         expected = term['target_text']
-        surface = (term.get('source_surface') or source).strip()
-        flags = 0 if surface.isupper() else re.IGNORECASE
-        left = r'(?<![A-Za-z0-9])' if re.match(r'[A-Za-z0-9]', surface) else ''
-        right = r'(?![A-Za-z0-9])' if re.search(r'[A-Za-z0-9]$', surface) else ''
-        misplaced = [phrase for phrase, label in phrases
-                     if re.search(left + re.escape(surface) + right, phrase, flags)
-                     and not target_term_count(expected, label)]
+        misplaced = label_gaps.get((source,expected), [])
         if misplaced or not target_term_count(expected, target):
             gap = {'source_text': source, 'target_text': expected}
             if misplaced:
@@ -106,13 +125,45 @@ def missing_terms(record, target, *, check_phrases=True):
 
 
 def tm_terms_present(record, target):
-    return all(target_term_count(term['target_text'], target)
-               for term in record['tb_list'] if term.get('enabled') is not False)
+    # Chat's TM assessment can supply target-only terms, without source spans to resolve.
+    if any('source_text' not in term for term in record['tb_list'] if term.get('enabled') is not False):
+        return all(target_term_count(term['target_text'], target)
+                   for term in record['tb_list'] if term.get('enabled') is not False)
+    return not missing_terms(record, target, check_phrases=False)
+
+
+_MONTHS = 'January February March April May June July August September October November December'.split()
+_MONTH_PATTERN = '|'.join(_MONTHS)
+_DATE = re.compile(
+    rf'(?<![\w-])(?:(\d{{1,2}})\s+({_MONTH_PATTERN})\s+(\d{{4}})|'
+    rf'({_MONTH_PATTERN})\s+(\d{{1,2}}),?\s+(\d{{4}}))(?![\w-])|'
+    r'(?<![0-9A-Za-z-])(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日|'
+    r'(?<![0-9A-Za-z-])(\d{4})-(\d{2})-(\d{2})(?![0-9A-Za-z-])', re.IGNORECASE)
+
+
+def _calendar_dates(value):
+    """Bind year, month and day before comparing the remaining technical numbers."""
+    dates = Counter()
+    def replace(match):
+        day, month, year, us_month, us_day, us_year, cy, cm, cd, iy, im, iday = match.groups()
+        if month or us_month:
+            parts = (year or us_year, _MONTHS.index((month or us_month).capitalize()) + 1, day or us_day)
+        else:
+            parts = (cy or iy, cm or im, cd or iday)
+        try:
+            key = date(*map(int, parts))
+        except ValueError:
+            return match[0]
+        dates[key] += 1
+        return ' '
+    rest = _DATE.sub(replace, value)
+    return dates, rest
 
 
 def tm_protected_error(record, target):
     source = record['source_text']
-    pattern = r'\$?\{\{?[^{}]*\}\}?|%(?:\([^)]+\)|\d+\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?[sdifouxXeEgGc]|<[^<>\n]+>'
+    pattern = (r'\$?\{\{?[^{}]*\}\}?|%(?:\([^)]+\)|\d+\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?[sdifouxXeEgGc]'
+               r'|%L?[1-9]\d*(?![A-Za-z0-9_$])|<[^<>\n]+>')
     tags = re.findall(pattern, source)
     other_tags = re.findall(pattern, target)
     if Counter(tags) != Counter(other_tags):
@@ -139,16 +190,35 @@ def tm_protected_error(record, target):
         value = unicodedata.normalize('NFKC', re.sub(pattern, ' ', value)).replace('−', '-')
         found = re.findall(r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)*', value)
         return Counter(n.replace(',', '') for n in found)
-    before, after = numbers(source), numbers(target)
+    src_dates, src_rest = _calendar_dates(source)
+    dst_dates, dst_rest = _calendar_dates(target)
+    if src_dates and dst_dates:
+        if src_dates != dst_dates:
+            return '日期发生变化'
+        source_numbers, target_numbers = src_rest, dst_rest
+    else:
+        source_numbers, target_numbers = source, target
+    before, after = numbers(source_numbers), numbers(target_numbers)
     if before - after or set(after) - set(before):
         return '技术数值发生变化'
+    # Numeric equality alone misses e.g. a different letter revision of a part number.
+    identifier = r'(?<![A-Za-z0-9_])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+(?![A-Za-z0-9_])'
+    def part_numbers(value):
+        value = unicodedata.normalize('NFKC', value).replace('‐', '-').replace('‑', '-')
+        return {p for p in re.findall(identifier, value) if re.search(r'[0-9]', p) and re.search('[A-Za-z]', p)}
+    source_parts, target_parts = part_numbers(source), part_numbers(target)
+    for old in source_parts - target_parts:
+        if any(re.findall(r'\d+', old) == re.findall(r'\d+', new)
+               and re.sub(r'[^A-Za-z]', '', old) != re.sub(r'[^A-Za-z]', '', new)
+               for new in target_parts - source_parts):
+            return '技术型号或订货号发生变化'
     src_units, dst_units = set(re.findall(UNIT_PATTERN, source)), set(re.findall(UNIT_PATTERN, target))
     if {n for n, _ in src_units - dst_units} & {n for n, _ in dst_units - src_units}:
         return '相同数值的技术单位发生变化'
     resources = r'https?://[^\s<>"，。]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:[A-Za-z]:\\|/)(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+'
     if Counter(s.rstrip('.,;:') for s in re.findall(resources, source)) != Counter(s.rstrip('.,;:') for s in re.findall(resources, target)):
         return '路径、URL 或邮箱发生变化'
-    symbol = r'(?<![a-zA-Z0-9_])[A-Z]{2,}(?![a-zA-Z0-9_])'
+    symbol = r'(?<![a-zA-Z0-9_])([A-Z]{2,})(?:s)?(?![a-zA-Z0-9_])'
     src, dst = set(re.findall(symbol, source)), set(re.findall(symbol, target))
     allowed = {v for term in record['tb_list'] if term.get('enabled') is not False
                for v in re.findall(symbol, term['target_text'])}
@@ -184,7 +254,7 @@ def contextual_auto(record):
     return None
 
 
-def resolve_tm_choice(record, target, decision, *, fill_reuse=False, check_reuse_terms=True):
+def resolve_tm_choice(record, target, decision, *, fill_reuse=False, check_reuse_terms=True, check_protected=True):
     if (not isinstance(decision, dict) or set(decision) != {'action', 'candidate_id'}
             or decision['action'] not in ('reuse', 'adapt', 'retranslate')
             or not isinstance(decision['candidate_id'], str) or not isinstance(target, str)):
@@ -209,7 +279,7 @@ def resolve_tm_choice(record, target, decision, *, fill_reuse=False, check_reuse
             raise ValueError('TM_DECISION_INVALID: 未改动被选候选时应使用 reuse。')
     if not target.strip():
         raise ValueError('EMPTY_TRANSLATION: 缺少完整译文。')
-    problem = tm_protected_error(record, target) if hits else None
+    problem = tm_protected_error(record, target) if hits and check_protected else None
     if problem:
         raise ValueError('PROTECTED_CONTENT: ' + problem)
     return target

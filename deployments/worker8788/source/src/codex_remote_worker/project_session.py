@@ -11,12 +11,12 @@ import re
 import sqlite3
 
 from .common import JobError, canonical, digest, file_digest, now, reference_roles, write_json
-from .contextual_tm import CONTEXTUAL_TM, missing_terms, resolve_tm_choice
+from .contextual_tm import CONTEXTUAL_TM, resolve_tm_choice
 from .json_delivery import check_json_result, load_json
 from .project_activity import ACTION_WINDOW, completed_action
 from .project_context import normalized, terms
 from .qa import check_row
-from .review_issues import group_semantic_issues
+from .review_issues import delivery_defects, defect_messages, group_semantic_issues, project_compounds, repeated_term_hints
 
 
 def obj(properties):
@@ -42,9 +42,11 @@ TOOLS = [
         'char_limit': {'type': 'integer', 'minimum': 0}})},
     {'type': 'function', 'name': 'project_write', 'description':
      'Save translations or revise ANY previously saved model row in this project. Read source first. '
-     'Choose any rows and group size. Inspect saved_row_ids and retry only rows in term_revisions with '
+     'Choose any rows and group size. Inspect saved_row_ids and repair_rows. Rewrite rejected rows, using '
      'the approved terms in their actual translation. If required_in_source_phrases is given, fix the '
      'corresponding translated label itself. Adding a term in a separate explanation does not fix the label. '
+     'During review, for an otherwise valid saved row first report a concrete semantic defect with '
+     'project_review decision=revise. If review_before_edit is returned, diagnose the CURRENT row first. '
      'Edits invalidate prior review approvals. '
      'When the complete draft is saved, the returned phase becomes reviewing: continue self-review in the same turn. '
      'notes replaces durable project notes: keep important contextual decisions, ambiguities and progress here '
@@ -55,12 +57,14 @@ TOOLS = [
      'rows after reading their full source pages in this phase. Re-read after edits. Check meaning, ordinary '
      'sentences and distant references, consistency, TB, rules, values and placeholders. Report unresolved '
      'semantic issues in issues for the reviewed row_ids: revise means the current translation still needs a '
-     'change; needs_review means a human must decide. Explain each issue in the target language. Do not '
+     'change: this reopens the row until you save a different, corrected translation and re-read it. '
+     'Use needs_review only for a remaining material source conflict; deliver your best supported text. '
+     'Use policy_applied for an optional note when the order already determines the choice. Explain in the target language. Do not '
      'include issues already fixed or duplicate host rule checks. Pass issues=[] if no semantic issues remain. '
      'Use note for general remarks only.',
      'inputSchema': obj({'row_ids': {'type': 'array', 'items': STRING}, 'note': STRING,
         'issues': {'type': 'array', 'items': obj({'row_id': STRING,
-            'decision': {'type': 'string', 'enum': ['revise', 'needs_review']},
+            'decision': {'type': 'string', 'enum': ['revise', 'needs_review', 'policy_applied']},
             'message': {'type': 'string', 'maxLength': 1000}})}})},
 ]
 TOOL_NAMES = {t['name'] for t in TOOLS}
@@ -119,7 +123,25 @@ in this same turn. You do not need to end a turn or ask the host for another ass
 Never repeat an unchanged saved row.
 During final review, autonomously cover the entire project. You can correct
 any earlier model row. Read every current source/translation page, call project_review to acknowledge each
-row. In each batch of approvals, report any outstanding semantic findings using project_review.issues,
+row. Resolve correctable findings with project_write before approval. Verify incomplete cross-references
+against the order's headings, nearby references, and trusted matching editions where available. Restore
+the exact supported title; if the source is genuinely incomplete, use faithful wording and explain the
+source limitation separately. Keep a correct current translation, including short resource labels.
+Do not rewrite to match a word count, to polish wording, or to eliminate a documented source ambiguity.
+Before changing a saved review row, identify a specific defect and evidence. Preserve counting units
+(devices versus pairs), necessary conditions, and the entity each term modifies. A required term moved
+to an unrelated object is a mistranslation. If the current row explicitly binds a short term and other
+rows bind the full compound differently, keep the local term attached to its original head noun.
+Do not import the other row's wording or add an explanatory clause to accommodate both glossaries.
+A nearby command name does not establish the ambiguous
+source's procedure. In a source conflict, use the supplied source wording and keep the uncertainty separate.
+For a user-facing note use the returned 1-based entry_number for a cross-reference, never the
+internal row_id. If you did not verify a row number, identify the passage by its wording instead.
+Check repeated terminology for distinct referents, scope and bilingual
+UI labels; natural ellipsis and a protected filename need not duplicate a glossary word. Prefer a
+specific mandatory compound in its context. Keep model numbers, negations and operation order faithful
+when sources conflict. Supply the complete translation; keep review comments out of target_text.
+In each batch of approvals, report any outstanding semantic findings using project_review.issues,
 including issues requiring a human decision for locked rows. Use an empty list for rows with no remaining
 findings. Only report review_complete when all current versions have been checked. Do not simply approve
 unread rows. This is self-review by the translating Codex, not independent quality certification.
@@ -147,12 +169,14 @@ class ProjectSession:
         self.plan = load_json((directory/'plan.json').read_text(encoding='utf-8'))
         self.contextual_tm = self.plan.get('tm_policy') == CONTEXTUAL_TM
         self.records = self.plan['records']
+        self.compounds = project_compounds(self.records) if settings.port == 8788 else {}
         self.pending = [str(i) for i in self.plan['pending']]
         self.allowed = set(self.pending)
         self.values, self.versions, self.approved, self.review_seen = {}, {}, {}, {}
         self.source_seen, self.pages = set(), {}
         self.notes, self.review_note, self.phase = '', '', 'translating'
         self.semantic_findings = {}
+        self.review_edits = {}
         self.calls, self.revisions, self.checks_read = [], 0, False
         self.checks_seen = set()
         self.restored = (self.root/'control/project-session-state.json').is_file()
@@ -183,7 +207,7 @@ class ProjectSession:
                            for k, v in approved.items())):
                 raise ValueError('Checkpoint review versions are invalid.')
             if 'semantic_findings' in state:
-                findings = group_semantic_issues(state['semantic_findings'], approved)
+                findings = group_semantic_issues(state['semantic_findings'], set(versions) | set(self.plan['locked']))
             else:
                 # Old acknowledgements did not collect findings. Review those rows again.
                 approved, findings = {}, {}
@@ -192,6 +216,16 @@ class ProjectSession:
                     raise ValueError('Checkpoint notes are invalid.')
             if type(state['revisions']) is not int or state['revisions'] < 0:
                 raise ValueError('Checkpoint revision count is invalid.')
+            edits = state.get('review_edits', {})
+            if not isinstance(edits, dict) or any(
+                k not in versions or not isinstance(edit, dict) or edit.get('version') != versions[k]
+                or not isinstance(edit.get('previous_text'), str) or not isinstance(edit.get('reason'), str)
+                or edit.get('stage') not in ('proposed', 'compare') for k, edit in edits.items()
+            ):
+                raise ValueError('Invalid revision comparison checkpoint.')
+            if any(k not in approved and k not in edits and not any(i['decision'] == 'revise' for i in items)
+                   for k, items in findings.items()):
+                raise ValueError('Findings must belong to an approved row or an outstanding repair.')
             audit_path = self.root/'control/project-session-tools.json'
             audit = load_json(audit_path.read_text(encoding='utf-8')) if audit_path.exists() else {'calls':[]}
             if audit.get('task_id', self.task['task_id']) != self.task['task_id'] or not isinstance(audit['calls'], list):
@@ -201,11 +235,15 @@ class ProjectSession:
         self.values, self.versions, self.approved = copy.deepcopy(values), dict(versions), dict(approved)
         self.notes, self.review_note, self.phase = state['notes'], state['review_note'], state['phase']
         self.semantic_findings = findings
+        self.review_edits = edits
         if self.settings.port == 8788:
             for key, row in self.values.items():
-                if missing_terms(self.records[int(key)], row['target_text']):
+                if self._defects(key, row['target_text']) or self._pending_repair(key):
                     self.approved.pop(key, None)
-                    self.semantic_findings.pop(key, None)
+                    if not self._pending_repair(key):
+                        self.semantic_findings.pop(key, None)
+                    if self.phase == 'complete':
+                        self.phase = 'reviewing'
         self.revisions, self.calls = state['revisions'], audit['calls']
         # A resumed model must receive the current source again before edits/approvals.
         # Re-read checks after resume; their content depends on every current translation.
@@ -232,10 +270,17 @@ class ProjectSession:
             'plan_sha256': self.task['plan_sha256'],
             **self.progress(), 'notes': self.notes, 'review_note': self.review_note,
             'translations': self.values, 'versions': self.versions, 'reviewed_versions': self.approved,
+            'review_edits': self.review_edits,
             'semantic_findings': self._semantic_issues()})
 
     def _semantic_issues(self):
         return [item for key in sorted(self.semantic_findings, key=int) for item in self.semantic_findings[key]]
+
+    def _pending_repair(self, key):
+        return [i['message'] for i in self.semantic_findings.get(key, ()) if i['decision'] == 'revise']
+
+    def _defects(self, key, target):
+        return delivery_defects(self.records[int(key)], target, self.compounds)
 
     def version(self, key):
         return 0 if key in self.plan['locked'] else self.versions.get(key)
@@ -247,7 +292,9 @@ class ProjectSession:
         return {'row_id': key, 'entry_number': index+1, 'record': self.records[index],
                 'submitted_target_text': rows[index].get('target_text'),
                 'translation': self.values.get(key) or self.plan['locked'].get(key),
-                'translation_revision': self.version(key), 'locked_tm': key in self.plan['locked']}
+                'translation_revision': self.version(key), 'locked_tm': key in self.plan['locked'],
+                'requested_repairs': self._pending_repair(key),
+                **({'revision_comparison': self.review_edits[key]} if key in self.review_edits else {})}
 
     def overview(self):
         return {'project_name': self.plan['project_name'], **self.progress(),
@@ -267,10 +314,19 @@ class ProjectSession:
         if not value:
             return []
         record = self.records[i]
-        return check_row({'id': key, 'excel_row': i+1, 'source': record['source_text'],
-            'terms': [{'source': t.get('source_surface') or t['source_text'], 'target': t['target_text']}
-                      for t in record['tb_list'] if t.get('enabled') is not False]},
+        terms = [] if self.settings.port == 8788 else [
+            {'source': t.get('source_surface') or t['source_text'], 'target': t['target_text']}
+            for t in record['tb_list'] if t.get('enabled') is not False]
+        hints = check_row({'id': key, 'excel_row': i+1, 'source': record['source_text'], 'terms': terms},
             value['target_text'], target_language=record['target_language'])
+        if self.settings.port != 8788:
+            return hints
+        target = value['target_text']
+        for code, message in defect_messages(self._defects(key, target)):
+            hints.append({'id': key, 'excel_row': i+1, 'rule': code, 'message': message})
+        for message in repeated_term_hints(record, target):
+            hints.append({'id': key, 'excel_row': i+1, 'rule': 'term_context', 'message': message})
+        return hints
 
     def _read(self, args):
         if set(args) not in ({'operation', 'start', 'count', 'query', 'char_offset'},
@@ -334,7 +390,8 @@ class ProjectSession:
             count = count or max(0, len(checks)-start)
             value = {'checks':checks[start:start+count], 'total_checks':len(checks),
                      'next_start':start+count if start+count<len(checks) else None,
-                     'note':'Rule warnings are hints, not proof of a semantic error.'}
+                     'note':'Editable rows must pass the delivery checks for required terms, protected content '
+                            'and empty references. Other hints require contextual judgment; retain sound wording.'}
         serialized = canonical(value).decode('utf-8')
         if offset > len(serialized):
             raise ValueError('char_offset exceeds the current result; start again at 0.')
@@ -371,20 +428,25 @@ class ProjectSession:
             raise ValueError('Unknown, duplicate or locked row ID; no rows were saved.')
         if not set(ids) <= self.source_seen:
             raise ValueError('Read the complete original source pages before translating these rows.')
-        rows, term_revisions = [], []
+        rows, repair_rows, review_before_edit = [], [], []
         strict_terms = self.settings.port == 8788
         for row in args['rows']:
             key = row['row_id']
             record = self.records[int(key)]
             if self.contextual_tm:
                 target = resolve_tm_choice(record, row.get('target_text'), row.get('tm_decision'),
-                                           fill_reuse=True, check_reuse_terms=not strict_terms)
+                                           fill_reuse=True, check_reuse_terms=not strict_terms,
+                                           check_protected=not strict_terms)
                 row = {**row, 'target_text': target}
             if strict_terms and isinstance(row.get('target_text'), str):
-                missing = missing_terms(record, row['target_text'])
-                if missing:
-                    term_revisions.append({'row_id': key, 'segment_id': record.get('segment_id'),
-                        'missing_terms': missing})
+                defects = self._defects(key, row['target_text'])
+                if defects:
+                    repair_rows.append({'row_id': key, 'segment_id': record.get('segment_id'), **defects})
+                    continue
+                previous = self.values.get(key)
+                if (self.phase == 'reviewing' and previous and previous['target_text'] != row['target_text']
+                        and not self._pending_repair(key) and not self._defects(key, previous['target_text'])):
+                    review_before_edit.append(key)
                     continue
             rows.append(row)
         ids = [r['row_id'] for r in rows]
@@ -395,18 +457,33 @@ class ProjectSession:
         for row in rows:
             k = row['row_id']
             if self.values.get(k) != row:
+                text_changed = k not in self.values or self.values[k]['target_text'] != row['target_text']
+                if strict_terms and self.phase == 'reviewing' and text_changed:
+                    previous = self.values[k]['target_text']
+                    reasons = self._pending_repair(k) or [
+                        message for _, message in defect_messages(self._defects(k, previous))]
+                    self.review_edits[k] = {'previous_text': previous, 'reason': '；'.join(reasons),
+                                            'stage': 'proposed', 'version': self.versions[k]+1}
+                elif k in self.review_edits:
+                    self.review_edits[k]['version'] = self.versions[k]+1
                 self.revisions += k in self.values
                 self.values[k] = copy.deepcopy(row)
                 self.versions[k] = self.versions.get(k, 0)+1
                 self.approved.pop(k, None)
-                self.semantic_findings.pop(k, None)
+                if text_changed or not self._pending_repair(k):
+                    self.semantic_findings.pop(k, None)
                 self.review_seen.pop(k, None)
                 self.checks_read = False
                 self.checks_seen.clear()
         self.notes = notes
         if self.phase == 'translating' and set(self.values) == self.allowed:
             self.begin_review()
-        return {'saved_row_ids':ids, **self.overview(), **({'term_revisions': term_revisions} if term_revisions else {}),
+        term_revisions = [r for r in repair_rows if 'missing_terms' in r]
+        return {'saved_row_ids':ids, **self.overview(), **({'repair_rows':repair_rows} if repair_rows else {}),
+                **({'term_revisions': term_revisions} if term_revisions else {}),
+                **({'review_before_edit': review_before_edit,
+                    'instruction': 'Current text passes binding checks. Keep it if faithful. For a substantive error, '
+                    'read the current row, report revise with evidence, then correct and re-read it.'} if review_before_edit else {}),
                 'rule_warnings': [w for k in ids for w in self.warnings(int(k))][:32]}
 
     def _review(self, args):
@@ -417,23 +494,39 @@ class ProjectSession:
             raise ValueError('Invalid review row IDs.')
         if not isinstance(note,str) or len(note)>20000:
             raise ValueError('Review note is too long.')
+        if len(ids) != len(set(ids)):
+            raise ValueError('Duplicate review row IDs.')
+        findings = group_semantic_issues(args['issues'], set(ids)) if 'issues' in args else {}
+        repairs = []
         for k in ids:
             if self.version(k) is None or self.review_seen.get(k) != self.version(k):
                 raise ValueError('Read the complete CURRENT source and translation in this review turn before approving row '+k)
-            if self.settings.port == 8788 and k in self.values:
-                missing = missing_terms(self.records[int(k)], self.values[k]['target_text'])
-                if missing:
-                    raise ValueError('Use project_write to revise row '+k+' with: '+
-                                     ', '.join(t['target_text'] for t in missing))
-        if 'issues' in args:
-            findings = group_semantic_issues(args['issues'], set(ids))
-            for k in ids:
-                self.semantic_findings.pop(k, None)
-            self.semantic_findings.update(findings)
         for k in ids:
+            items = findings.get(k, []) if 'issues' in args else self.semantic_findings.get(k, [])
+            prior = self._pending_repair(k)
+            if self.settings.port == 8788 and k in self.values and prior:
+                items = self.semantic_findings[k]
+            if k in self.plan['locked']:
+                items = [{**i, 'decision':'needs_review'} if i['decision']=='revise' else i for i in items]
+            defects = {}
+            if self.settings.port == 8788 and k in self.values:
+                defects = self._defects(k, self.values[k]['target_text'])
+            if items:
+                self.semantic_findings[k] = items
+            else:
+                self.semantic_findings.pop(k, None)
+            semantic = self._pending_repair(k) if self.settings.port == 8788 else []
+            if defects or semantic:
+                self.approved.pop(k, None)
+                if defects and not semantic:
+                    self.semantic_findings.pop(k, None)
+                repairs.append({'row_id': k, **defects, **({'reasons':semantic} if semantic else {})})
+                continue
             self.approved[k] = self.version(k)
+            if self.review_edits.get(k, {}).get('stage') == 'compare':
+                self.review_edits.pop(k)
         self.review_note = note
-        return self.overview()
+        return {**self.overview(), **({'repair_rows': repairs} if repairs else {})}
 
     def call(self, name, args):
         if len(self.calls) >= max(500, len(self.records)*12):
@@ -465,10 +558,18 @@ class ProjectSession:
         self.checks_seen.clear()
         self._persist()
 
+    def open_revision_comparison(self):
+        """Give the controller one fresh comparison turn for the latest corrected texts."""
+        for key, edit in self.review_edits.items():
+            edit['stage'] = 'compare'
+            self.approved.pop(key, None)
+            self.review_seen.pop(key, None)
+        self._persist()
+
     def finish(self):
         if set(self.values) != self.allowed or self.phase != 'reviewing':
             raise JobError('INCOMPLETE_PROJECT_DRAFT', '整单草稿不完整。')
-        if any(self.approved.get(str(i)) != self.version(str(i)) for i in range(len(self.records))) or not self.checks_read:
+        if self.review_edits or any(self.approved.get(str(i)) != self.version(str(i)) for i in range(len(self.records))) or not self.checks_read:
             raise JobError('PROJECT_REVIEW_INCOMPLETE', 'Codex 尚未检查所有当前译文和规则提示，未发布结果。')
         result = {'rows':[self.values[k] for k in self.pending]}
         self.phase = 'complete'

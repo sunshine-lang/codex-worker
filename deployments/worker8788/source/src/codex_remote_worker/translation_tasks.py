@@ -22,9 +22,10 @@ from .runner import codex_config_digest
 from .tm_policy import select_tm100
 from .project_activity import activity_progress
 from .project_recovery import interruption_key, queue_resume, service_interruption
-from .contextual_tm import CONTEXTUAL_TM, contextual_auto, contextual_candidates, missing_terms, tm_receipt, verify_tm_report
+from .contextual_tm import CONTEXTUAL_TM, contextual_auto, contextual_candidates, tm_receipt, verify_tm_report
 from .qa import check_row
-from .review_issues import FILENAME as REVIEW_ISSUES_FILENAME, build_review_report, group_semantic_issues
+from .review_issues import (FILENAME as REVIEW_ISSUES_FILENAME, build_review_report,
+                           defect_messages, delivery_defects, group_semantic_issues, project_compounds)
 from .segment_languages import PER_SEGMENT, LANGUAGE_INSTRUCTIONS, require_segment_languages
 
 TASK_CONTRACT = 'translation-task/1'
@@ -561,11 +562,13 @@ class TaskManager:
         if set(values) != {str(i) for i in range(task['total_rows'])}:
             raise JobError('INCOMPLETE_RESULT', '整单译文缺失或重复。')
         if self.settings.port == 8788:
+            compounds = project_compounds(plan['records'])
             for index in plan['pending']:
-                absent = missing_terms(plan['records'][index], values[str(index)])
-                if absent:
-                    terms = '、'.join(term['target_text'] for term in absent)
-                    raise JobError('TERM_MISMATCH', f'第 {index+1} 段缺少生效术语：{terms}。未发布译文。')
+                key = str(index)
+                for code, message in defect_messages(delivery_defects(plan['records'][index], values[key], compounds)):
+                    raise JobError(code, f'第 {index+1} 段：{message}。未发布译文。')
+                if any(i['decision'] == 'revise' for i in (semantic_issues or {}).get(key, ())):
+                    raise JobError('PROJECT_REVIEW_INCOMPLETE', f'第 {index+1} 段仍需修订。')
         result = copy.deepcopy(plan['original'])
         rows = result['segments'] if plan['project'] else result if isinstance(result, list) else [result]
         for index, row in enumerate(rows):
